@@ -193,6 +193,31 @@ CI runs typecheck, tests and the production build on every pull request.
 
 ## API Endpoints
 
+### Errors
+
+Every `/api` error is JSON with one shape:
+
+```json
+{ "code": "conflict", "message": "Channel number 5 is already taken", "details": {} }
+```
+
+| Status | `code` | When |
+|--------|--------|------|
+| 400 | `validation` | Bad input, including a body that isn't valid JSON |
+| 404 | `not_found` | Unknown channel or unknown `/api` path |
+| 409 | `conflict` | Channel number already taken |
+| 413 | `payload_too_large` | Request body too large |
+| 502 | `upstream` | A Jellyfin request failed (`details.status` holds Jellyfin's status when it answered) |
+| 503 | `not_configured` | `JELLYFIN_URL` / `JELLYFIN_API_KEY` not set |
+| 500 | `internal` | Anything else. The message is always `Internal error`; the cause is only in the server log |
+
+`message` is safe to show to a user; `details` is optional. Server code throws
+`AppError` (or the `validation`, `notFound`, `conflict`, `upstream` helpers in
+`src/server/errors.ts`) and one error handler writes the response. The UI calls
+the API only through `apiFetch` in `src/client/api.ts`, which throws an
+`ApiError { status, code, message }`. `GET /api/jellyfin/status` still answers
+200 with `{ connected: false, error }` when Jellyfin is unreachable.
+
 ### System
 
 | Endpoint | Description |
