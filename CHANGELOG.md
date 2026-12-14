@@ -12,6 +12,10 @@
 - Cap concurrent ffmpeg streams with `MAX_CONCURRENT_STREAMS` (default 0, unlimited; over the cap a new stream gets 503 `stream_limit` with `Retry-After: 30`) and rate-limit `/api` to 300 requests a minute per IP, 30 for channel previews, with a 429 `rate_limited` (#25).
 - Error tracking with Sentry on the server and in the web UI (#26). Off unless `SENTRY_DSN` is set; the Jellyfin API key is scrubbed from events and breadcrumbs.
 - Upgraded to Express 5, which clears the moderate `qs` advisories from `npm audit --omit=dev`. Express 5 sends a rejected async route to the error handler itself, so #20's `asyncHandler` is gone, and the `/iptv` async routes, which were never wrapped, now get a 500 instead of an unhandled rejection. An HTTP smoke test (`test/smoke.test.ts`) runs the server against the mock Jellyfin in `npm test` (#30).
+- `App.tsx` is split into `ChannelList`, `ChannelDetail`, `ChannelEditor`, `FilterEditor` and `FormParts` under `src/client/components/`, with the pure helpers moved to `src/client/format.ts`; no behaviour or visual change (#28).
+
+### Added
+- **Daily database snapshot** on the data volume: one `virtual-tv-YYYY-MM-DD.db` a day in `BACKUP_DIR` (default `backups/` next to the database), keeping the newest `BACKUP_KEEP` (default 14, `0` turns it off). Restore steps are in the README (#29).
 
 ### Development
 - CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).

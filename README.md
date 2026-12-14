@@ -283,6 +283,8 @@ The app is LAN-only, so Cloudflare's edge rate limiting doesn't apply. These in-
 | `DB_PATH` | No | `./data/virtual-tv.db` | SQLite database path. The Docker image volumes `/app/data` so channels persist across redeploys |
 | `SCHEDULE_TZ` | No | `America/Los_Angeles` | IANA timezone that controls schedule day boundaries |
 | `MAX_CONCURRENT_STREAMS` | No | `0` (unlimited) | Most ffmpeg streams (`/iptv/stream` connections plus HLS channel sessions) that may run at once. Must be a whole number; anything else stops the server at startup. See [Limits](#limits) |
+| `BACKUP_DIR` | No | `<DB_PATH folder>/backups` | Where the daily database snapshot is written (`virtual-tv-YYYY-MM-DD.db`, UTC date) |
+| `BACKUP_KEEP` | No | `14` | How many daily snapshots to keep, oldest deleted first. `0` turns snapshots off |
 | `CORS_ORIGIN` | No | *(none)* | Comma-separated origins allowed to call the API and streams from a browser on another origin (e.g. a dashboard). Unset means same-origin only. Jellyfin and IPTV players don't need it. `*` allows every origin |
 | `NODE_ENV` | No | — | Set to `production` for static file serving. Also switches logs to one JSON object per line; anything else gives readable, colored logs (needs the `pino-pretty` dev dependency) |
 | `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. `debug` adds HLS playlist and segment requests. An unknown value logs a warning and falls back to `info` |
@@ -463,6 +465,21 @@ db.transaction(() => {
   for (const c of ["audio_gain_db", "audio_normalize"]) db.exec(`ALTER TABLE channels DROP COLUMN ${c}`);
 })();'
 ```
+
+### Restoring a daily snapshot
+
+The server also writes one snapshot a day into `BACKUP_DIR` (by default `backups/` next to the database, so `/app/data/backups` in the container): `virtual-tv-YYYY-MM-DD.db`, named by the UTC date. It writes one at startup unless today's already exists, then checks again every 24 hours, and keeps the newest `BACKUP_KEEP` (14 by default). Look for `[backup] wrote ...` in the logs. These snapshots stay on the same volume as the database, so they cover a bad edit or delete, not a lost disk.
+
+To restore one, use the same steps as above with the snapshot in place of the pre-migration file: stop the container, then
+
+```bash
+cd /path/to/data   # the volume mounted at /app/data
+mv virtual-tv.db virtual-tv.db.broken
+cp backups/virtual-tv-<YYYY-MM-DD>.db virtual-tv.db
+rm -f virtual-tv.db-wal virtual-tv.db-shm
+```
+
+Start the container again. Restoring discards channel edits made since that snapshot. A snapshot from an older build is fine: missing columns are added on start, after the usual pre-migration backup.
 
 ## Contributing
 

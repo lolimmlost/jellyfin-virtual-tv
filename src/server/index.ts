@@ -10,6 +10,7 @@ import db from "./db.js"; // Initializes and migrates the database on startup
 import { getEnv } from "./env.js";
 import { pendingMigrations } from "./migrations.js";
 import { buildHealth, buildServerInfo } from "./health.js";
+import { scheduleBackups } from "./backup.js";
 import { jellyfinRouter } from "./routes/jellyfin.js";
 import { iptvRouter } from "./routes/iptv.js";
 import { channelRouter } from "./routes/channels.js";
@@ -157,6 +158,11 @@ app.use(express.static(path.join(__dirname, "../client")));
 app.get("/{*splat}", (_req, res) => {
   res.sendFile(path.join(__dirname, "../client/index.html"));
 });
+
+// Daily snapshot on the data volume (BACKUP_DIR, BACKUP_KEEP). A failed
+// snapshot only logs.
+const { BACKUP_DIR, BACKUP_KEEP } = getEnv();
+scheduleBackups(db, { dir: BACKUP_DIR, keep: BACKUP_KEEP });
 
 // Reports 5xx route errors to Sentry (4xx AppErrors are skipped), then passes
 // them on. Must come after every route and before errorMiddleware.
