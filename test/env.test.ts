@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULTS, EnvError, getEnv, loadEnv } from "../src/server/env.ts";
+import { DEFAULTS, EnvError, getEnv, loadEnv, parseLogLevel, readLogLevel } from "../src/server/env.ts";
 
 const jellyfin = { JELLYFIN_URL: "http://jellyfin:8096", JELLYFIN_API_KEY: "key" };
 
@@ -129,4 +129,27 @@ test("getEnv() loads process.env once and caches it", () => {
     if (before === undefined) delete process.env.PORT;
     else process.env.PORT = before;
   }
+});
+
+test("LOG_LEVEL defaults to info and accepts any pino level, case-insensitive", () => {
+  assert.equal(loadEnv(jellyfin).env.LOG_LEVEL, "info");
+  assert.equal(loadEnv({ ...jellyfin, LOG_LEVEL: "" }).env.LOG_LEVEL, "info");
+  const { env, warnings } = loadEnv({ ...jellyfin, LOG_LEVEL: " DEBUG " });
+  assert.equal(env.LOG_LEVEL, "debug");
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(parseLogLevel("silent"), { level: "silent" });
+});
+
+test("an unknown LOG_LEVEL falls back to info with a warning, not a failure", () => {
+  const { env, warnings } = loadEnv({ ...jellyfin, LOG_LEVEL: "loud" });
+  assert.equal(env.LOG_LEVEL, "info");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /LOG_LEVEL is not a valid level \(got: "loud"\)/);
+  assert.deepEqual(parseLogLevel("loud"), { level: "info", invalid: "loud" });
+});
+
+test("readLogLevel reads only LOG_LEVEL, so the logger works when other settings are invalid", () => {
+  assert.equal(readLogLevel({ LOG_LEVEL: "warn", PORT: "not-a-port" }), "warn");
+  assert.equal(readLogLevel({ LOG_LEVEL: "loud" }), "info");
+  assert.equal(readLogLevel({}), "info");
 });
