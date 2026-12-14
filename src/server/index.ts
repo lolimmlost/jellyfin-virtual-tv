@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readFileSync } from "fs";
-import cors from "cors";
+import { corsMiddleware, parseCorsOrigins } from "./cors.js";
 import "./db.js"; // Initialize database on startup
 import { jellyfinRouter } from "./routes/jellyfin.js";
 import { iptvRouter } from "./routes/iptv.js";
@@ -53,8 +53,7 @@ const versionInfo: { version: string; builtAt: string } = (() => {
 const app = express();
 const PORT = parseInt(process.env.PORT || "3000", 10);
 
-const corsOrigin = process.env.CORS_ORIGIN;
-app.use(cors(corsOrigin ? { origin: corsOrigin.split(",").map((s) => s.trim()) } : undefined));
+app.use(corsMiddleware(parseCorsOrigins(process.env.CORS_ORIGIN)));
 app.use(express.json());
 
 // Health check (simple — used by Docker HEALTHCHECK)

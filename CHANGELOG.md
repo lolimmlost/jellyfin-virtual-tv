@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.1 — 2026-12-14
+
+### Security
+- **Cross-origin access is now off by default** (GHSA-6pvf-7fpc-fr2w). Before
+  this release the server sent `Access-Control-Allow-Origin: *` unless
+  `CORS_ORIGIN` was set. So any web page opened in a browser that could reach
+  the app could read the Jellyfin library through `/api/jellyfin/*` (which
+  uses the server's API key) and create, change or delete channels. Now no
+  CORS headers are sent unless the origin is listed in `CORS_ORIGIN`.
+  `CORS_ORIGIN=*` keeps the old behaviour as an explicit choice.
+
+### Upgrading
+- Nothing to do for the channel UI, Jellyfin and IPTV players: they are
+  same-origin or not browsers.
+- If a browser app on another origin (a dashboard, say) calls the API or
+  plays streams directly, add its origin to `CORS_ORIGIN`.
+
 ## 1.1.0 — 2026-12-13
 
 ### Added

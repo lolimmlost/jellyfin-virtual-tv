@@ -248,7 +248,7 @@ CI runs typecheck, tests and the production build on every pull request.
 | `CHANNEL_ITEM_LIMIT` | No | `5000` | Max items per channel pool (random shuffle draws from this pool) |
 | `DB_PATH` | No | `./data/virtual-tv.db` | SQLite database path. The Docker image volumes `/app/data` so channels persist across redeploys |
 | `SCHEDULE_TZ` | No | `America/Los_Angeles` | IANA timezone that controls schedule day boundaries |
-| `CORS_ORIGIN` | No | `*` | Comma-separated allowed origins. Restrict in production if exposing the UI publicly |
+| `CORS_ORIGIN` | No | *(none)* | Comma-separated origins allowed to call the API and streams from a browser on another origin (e.g. a dashboard). Unset means same-origin only. Jellyfin and IPTV players don't need it. `*` allows every origin |
 | `NODE_ENV` | No | — | Set to `production` for static file serving |
 | `SOURCE_COMMIT` | No | — | Read at startup as the version reported by `/health`. Coolify sets this automatically |
 
