@@ -415,7 +415,8 @@ db.transaction(() => {
 
 ## Contributing
 
-Contributions are welcome — bug reports, fixes, and features alike. Issues labelled [`good first issue`](https://github.com/lolimmlost/jellyfin-virtual-tv/labels/good%20first%20issue) and [`help wanted`](https://github.com/lolimmlost/jellyfin-virtual-tv/labels/help%20wanted) are a good place to start. For a pull request: keep it focused on one change, run `npm run typecheck && npm test`, add a test when you touch a pure module (`src/shared/schedule-core.ts`, `src/server/ffmpeg-filters.ts`, `src/server/channel-validation.ts`), and add a line under *Unreleased* in `CHANGELOG.md`. For anything touching the stream pipeline, say how you tested playback (`dev/e2e-stream.sh`, a real player, or both).
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and what a pull request needs (the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) walks through it), and the [Code of Conduct](CODE_OF_CONDUCT.md).
+Report security problems privately as described in [SECURITY.md](SECURITY.md), never as a public issue. Agents working in the repo start from [CLAUDE.md](CLAUDE.md).
 
 ## License
 
