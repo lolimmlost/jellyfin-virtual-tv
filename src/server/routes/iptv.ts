@@ -14,6 +14,7 @@ import { buildFfmpegArgs } from "../ffmpeg-args.js";
 import { getEnv } from "../env.js";
 import { logger, requestLog } from "../logger.js";
 import { onShutdown, isShuttingDown } from "../shutdown.js";
+import { createStreamLimiter, sendStreamLimitReached, type ReleaseSlot } from "../limits.js";
 
 const hlsLog = logger.child({ component: "hls" });
 const streamLog = logger.child({ component: "stream" });
@@ -23,6 +24,10 @@ const componentLog = (tag: string) => (tag === "hls" ? hlsLog : tag === "stream"
 export const iptvRouter = Router();
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+// One slot per running ffmpeg: each /stream connection and each HLS channel
+// session. MAX_CONCURRENT_STREAMS=0 (the default) means unlimited.
+const streamLimiter = createStreamLimiter(getEnv().MAX_CONCURRENT_STREAMS);
 
 // ── HLS session management ──────────────────────────────────────────────
 // One HLS session per channel. ffmpeg writes .ts segments + .m3u8 playlist
@@ -36,6 +41,8 @@ interface HlsSession {
   lastAccess: number;
   stopping: boolean;
   loopRunning: boolean;
+  /** Frees this session's stream slot. */
+  releaseSlot: ReleaseSlot;
 }
 
 const hlsSessions = new Map<string, HlsSession>();
@@ -109,6 +116,7 @@ function stopHlsSession(channelId: string) {
     }
   } catch {}
   hlsSessions.delete(channelId);
+  session.releaseSlot();
   hlsLog.info({ channelId }, "session stopped and cleaned up");
 }
 
@@ -175,12 +183,16 @@ onShutdown("iptv-hls-cleanup-timer", () => {
   clearInterval(hlsCleanupTimer);
 });
 
-function getOrCreateHlsSession(channel: Channel): HlsSession {
+// Returns null when a new session would go over the stream cap.
+function getOrCreateHlsSession(channel: Channel): HlsSession | null {
   let session = hlsSessions.get(channel.id);
   if (session && !session.stopping) {
     session.lastAccess = Date.now();
     return session;
   }
+
+  const releaseSlot = streamLimiter.tryAcquire();
+  if (!releaseSlot) return null;
 
   const dir = mkdtempSync(join(tmpdir(), `vtv-hls-${channel.id.slice(0, 8)}-`));
   session = {
@@ -192,6 +204,7 @@ function getOrCreateHlsSession(channel: Channel): HlsSession {
     lastAccess: Date.now(),
     stopping: false,
     loopRunning: false,
+    releaseSlot,
   };
   hlsSessions.set(channel.id, session);
   hlsLog.info({ channel: channel.name, dir }, "session created");
@@ -609,6 +622,10 @@ iptvRouter.get("/hls/:channelId/stream.m3u8", async (req, res) => {
   }
 
   const session = getOrCreateHlsSession(channel);
+  if (!session) {
+    sendStreamLimitReached(res, streamLimiter.max);
+    return;
+  }
   session.lastAccess = Date.now();
 
   // Start the ffmpeg loop if not already running
@@ -720,11 +737,22 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
     return;
   }
 
+  // Take a stream slot before any ffmpeg is spawned; free it once, when the
+  // client goes away or the loop ends.
+  const releaseSlot = streamLimiter.tryAcquire();
+  if (!releaseSlot) {
+    sendStreamLimitReached(res, streamLimiter.max);
+    return;
+  }
+
   res.setHeader("Content-Type", "video/mp2t");
   res.setHeader("Transfer-Encoding", "chunked");
 
   let closed = false;
-  req.on("close", () => { closed = true; });
+  req.on("close", () => {
+    closed = true;
+    releaseSlot();
+  });
 
   const streamLoop = async () => {
     let cursorMs = Date.now();
@@ -895,10 +923,12 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
     if (!res.writableEnded) res.end();
   };
 
-  streamLoop().catch((err) => {
-    log.error({ channel: channel.name, err }, "loop error");
-    if (!res.writableEnded) res.end();
-  });
+  streamLoop()
+    .catch((err) => {
+      log.error({ channel: channel.name, err }, "loop error");
+      if (!res.writableEnded) res.end();
+    })
+    .finally(releaseSlot);
 });
 
 // Format date as XMLTV format: "20260401120000 +0000"

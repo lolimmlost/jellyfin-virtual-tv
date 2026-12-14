@@ -261,6 +261,14 @@ the API only through `apiFetch` in `src/client/api.ts`, which throws an
 | `GET /api/jellyfin/tags` | List all tags |
 | `GET /api/jellyfin/items` | Query items |
 
+### Limits
+
+The app is LAN-only, so Cloudflare's edge rate limiting doesn't apply. These in-app limits are the backstop.
+
+- **Concurrent streams:** each `/iptv/stream` connection and each HLS channel session runs its own ffmpeg (libx264). `MAX_CONCURRENT_STREAMS` caps how many run at once (default `0`, unlimited). An HLS session holds one slot per channel however many clients watch it, until it goes idle. When the cap is reached, a new stream gets `503` with `Retry-After: 30` and `{"code":"stream_limit", ...}`.
+- **`/api` rate limit:** 300 requests per minute per client IP, and 30 per minute for `POST /api/channels/preview` (each preview asks Jellyfin for up to `CHANNEL_ITEM_LIMIT` items). Over the limit, the response is `429` with `{"code":"rate_limited", ...}` and the standard `RateLimit` / `RateLimit-Policy` / `Retry-After` headers. `/iptv` (players poll segments constantly) and `/health` aren't rate-limited.
+- Behind a reverse proxy, every client may share the proxy's IP for the `/api` limit, because the app doesn't trust `X-Forwarded-For`.
+
 ## Environment Variables
 
 ### Runtime
@@ -274,6 +282,7 @@ the API only through `apiFetch` in `src/client/api.ts`, which throws an
 | `CHANNEL_ITEM_LIMIT` | No | `5000` | Max items per channel pool (random shuffle draws from this pool) |
 | `DB_PATH` | No | `./data/virtual-tv.db` | SQLite database path. The Docker image volumes `/app/data` so channels persist across redeploys |
 | `SCHEDULE_TZ` | No | `America/Los_Angeles` | IANA timezone that controls schedule day boundaries |
+| `MAX_CONCURRENT_STREAMS` | No | `0` (unlimited) | Most ffmpeg streams (`/iptv/stream` connections plus HLS channel sessions) that may run at once. Must be a whole number; anything else stops the server at startup. See [Limits](#limits) |
 | `CORS_ORIGIN` | No | *(none)* | Comma-separated origins allowed to call the API and streams from a browser on another origin (e.g. a dashboard). Unset means same-origin only. Jellyfin and IPTV players don't need it. `*` allows every origin |
 | `NODE_ENV` | No | — | Set to `production` for static file serving. Also switches logs to one JSON object per line; anything else gives readable, colored logs (needs the `pino-pretty` dev dependency) |
 | `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. `debug` adds HLS playlist and segment requests. An unknown value logs a warning and falls back to `info` |

@@ -16,6 +16,7 @@ import { getStreamStats } from "./runtime-stats.js";
 import { logger, requestLogger } from "./logger.js";
 import { errorMiddleware, notFound } from "./errors.js";
 import { shutdown, isShuttingDown } from "./shutdown.js";
+import { createApiRateLimiter, createPreviewRateLimiter } from "./limits.js";
 
 const shutdownLog = logger.child({ component: "shutdown" });
 
@@ -121,10 +122,12 @@ app.get("/health/detailed", async (_req, res) => {
   });
 });
 
-// API routes
+// API routes, rate-limited per IP (not /iptv or /health; see limits.ts)
 app.get("/api/server-info", (_req, res) => {
   res.json(buildServerInfo(versionInfo));
 });
+app.post("/api/channels/preview", createPreviewRateLimiter());
+app.use("/api", createApiRateLimiter());
 app.use("/api/jellyfin", jellyfinRouter);
 app.use("/api/channels", channelRouter);
 // Unknown /api paths get a 404 envelope instead of falling through to the SPA.
