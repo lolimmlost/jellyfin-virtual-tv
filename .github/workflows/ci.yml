@@ -90,3 +90,70 @@ jobs:
           tar -xzf "$tarball" gitleaks
       - name: Scan history
         run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .'
+
+  # Builds the image and proves it runs as `node` against a volume that an
+  # older root image wrote (#27). Uses a throwaway fixture database only.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build image
+        run: docker build --build-arg GIT_SHA="${GITHUB_SHA::7}" -t jfintv:ci .
+      - name: Write a root-owned 1.1.0 fixture database
+        run: |
+          cat > "$RUNNER_TEMP/fixture.cjs" <<'JS'
+          const Database = require("/app/node_modules/better-sqlite3");
+          const db = new Database("/app/data/virtual-tv.db");
+          db.pragma("journal_mode = WAL");
+          db.exec(`CREATE TABLE channels (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            number INTEGER NOT NULL UNIQUE,
+            filters TEXT NOT NULL DEFAULT '{}',
+            shuffle_mode TEXT NOT NULL DEFAULT 'random',
+            logo_url TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            stream_mode TEXT NOT NULL DEFAULT 'transcode',
+            audio_language TEXT NOT NULL DEFAULT 'eng',
+            audio_gain_db REAL NOT NULL DEFAULT 0,
+            audio_normalize INTEGER NOT NULL DEFAULT 0)`);
+          db.prepare("INSERT INTO channels (id, name, number) VALUES (?, ?, ?)").run("fixture-1", "CI Fixture", 1);
+          db.close();
+          require("fs").writeFileSync("/app/data/virtual-tv.db.pre-migration-ci.bak", "");
+          JS
+          docker volume create jfintv-ci-data
+          docker run --rm --user 0 --entrypoint node -v jfintv-ci-data:/app/data \
+            -v "$RUNNER_TEMP/fixture.cjs:/fixture.cjs:ro" jfintv:ci /fixture.cjs
+          docker run --rm --user 0 --entrypoint sh -v jfintv-ci-data:/app/data jfintv:ci \
+            -c 'ls -ln /app/data && test "$(stat -c %u /app/data/virtual-tv.db)" = 0'
+      - name: Start the image on that volume
+        run: |
+          docker run -d --name jfintv-ci -p 3000:3000 -v jfintv-ci-data:/app/data \
+            -e NODE_ENV=production \
+            -e JELLYFIN_URL=http://jellyfin.invalid -e JELLYFIN_API_KEY=ci-not-a-key \
+            -e BASE_URL=http://localhost:3000 \
+            jfintv:ci
+          for i in $(seq 1 60); do
+            if curl -fs http://localhost:3000/health >/dev/null; then echo "healthy after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          docker logs jfintv-ci
+          exit 1
+      - name: Check it runs as node and can write the database
+        run: |
+          set -eu
+          test "$(docker exec jfintv-ci stat -c %U /proc/1)" = node
+          docker exec jfintv-ci cat /proc/1/cmdline | tr '\0' ' ' | grep -q 'node dist/server/index.js'
+          test "$(docker exec jfintv-ci stat -c %U /app/data/virtual-tv.db)" = node
+          test -z "$(docker exec jfintv-ci find /app/data ! -user node)"
+          curl -fsS http://localhost:3000/api/channels | grep -q 'CI Fixture'
+          status=$(curl -sS -o /tmp/post.json -w '%{http_code}' -X POST http://localhost:3000/api/channels \
+            -H 'Content-Type: application/json' -d '{"name":"CI Write Check","number":2}')
+          cat /tmp/post.json; echo
+          test "$status" = 201
+          curl -fsS http://localhost:3000/api/channels | grep -q 'CI Write Check'
+      - name: Container logs
+        if: always()
+        run: docker logs jfintv-ci || true
