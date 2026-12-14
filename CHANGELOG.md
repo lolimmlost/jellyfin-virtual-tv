@@ -13,6 +13,9 @@
 - Error tracking with Sentry on the server and in the web UI (#26). Off unless `SENTRY_DSN` is set; the Jellyfin API key is scrubbed from events and breadcrumbs.
 - `App.tsx` is split into `ChannelList`, `ChannelDetail`, `ChannelEditor`, `FilterEditor` and `FormParts` under `src/client/components/`, with the pure helpers moved to `src/client/format.ts`; no behaviour or visual change (#28).
 
+### Added
+- **Daily database snapshot** on the data volume: one `virtual-tv-YYYY-MM-DD.db` a day in `BACKUP_DIR` (default `backups/` next to the database), keeping the newest `BACKUP_KEEP` (default 14, `0` turns it off). Restore steps are in the README (#29).
+
 ### Development
 - CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).
 - Repo docs: `CLAUDE.md`, `SECURITY.md`, `CONTRIBUTING.md` (moved out of the README), a pull request template and a code of conduct (Contributor Covenant 2.1).
