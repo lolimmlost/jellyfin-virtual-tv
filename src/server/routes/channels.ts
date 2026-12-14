@@ -4,11 +4,9 @@ import { newId } from "../utils.js";
 import { invalidateSchedule } from "../schedule.js";
 import { fetchItemsForFilter } from "../jellyfin-client.js";
 import type { Channel, ChannelFilter } from "../../shared/types.js";
+import { validateChannelInput } from "../channel-validation.js";
 
 export const channelRouter = Router();
-
-const VALID_SHUFFLE_MODES = ["random", "sequential"] as const;
-const VALID_STREAM_MODES = ["transcode", "copy"] as const;
 
 // List all channels
 channelRouter.get("/", (_req, res) => {
@@ -29,22 +27,11 @@ channelRouter.get("/:id", (req, res) => {
 
 // Create channel
 channelRouter.post("/", (req, res) => {
-  const { name, number, filters, shuffleMode, streamMode, audioLanguage, logoUrl } = req.body;
+  const { name, number, filters, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl } = req.body;
 
-  if (!name || typeof name !== "string") {
-    res.status(400).json({ error: "name is required" });
-    return;
-  }
-  if (!number || typeof number !== "number" || number < 1) {
-    res.status(400).json({ error: "number must be a positive integer" });
-    return;
-  }
-  if (shuffleMode && !(VALID_SHUFFLE_MODES as readonly string[]).includes(shuffleMode)) {
-    res.status(400).json({ error: "shuffleMode must be 'random' or 'sequential'" });
-    return;
-  }
-  if (streamMode && !(VALID_STREAM_MODES as readonly string[]).includes(streamMode)) {
-    res.status(400).json({ error: "streamMode must be 'transcode' or 'copy'" });
+  const error = validateChannelInput(req.body, "create");
+  if (error) {
+    res.status(400).json({ error });
     return;
   }
 
@@ -53,9 +40,9 @@ channelRouter.post("/", (req, res) => {
 
   try {
     db.prepare(`
-      INSERT INTO channels (id, name, number, filters, shuffle_mode, stream_mode, audio_language, logo_url)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, name, number, filtersJson, shuffleMode || "random", streamMode || "transcode", audioLanguage || "eng", logoUrl || null);
+      INSERT INTO channels (id, name, number, filters, shuffle_mode, stream_mode, audio_language, audio_gain_db, audio_normalize, logo_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, name, number, filtersJson, shuffleMode || "random", streamMode || "transcode", audioLanguage || "eng", audioGainDb ?? 0, audioNormalize ? 1 : 0, logoUrl || null);
 
     const row = db.prepare("SELECT * FROM channels WHERE id = ?").get(id) as ChannelRow;
     res.status(201).json({ channel: rowToChannel(row) });
@@ -76,14 +63,11 @@ channelRouter.put("/:id", (req, res) => {
     return;
   }
 
-  const { name, number, filters, shuffleMode, streamMode, audioLanguage, logoUrl } = req.body;
+  const { name, number, filters, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl } = req.body;
 
-  if (shuffleMode && !(VALID_SHUFFLE_MODES as readonly string[]).includes(shuffleMode)) {
-    res.status(400).json({ error: "shuffleMode must be 'random' or 'sequential'" });
-    return;
-  }
-  if (streamMode && !(VALID_STREAM_MODES as readonly string[]).includes(streamMode)) {
-    res.status(400).json({ error: "streamMode must be 'transcode' or 'copy'" });
+  const error = validateChannelInput(req.body, "update");
+  if (error) {
+    res.status(400).json({ error });
     return;
   }
 
@@ -94,15 +78,17 @@ channelRouter.put("/:id", (req, res) => {
     shuffle_mode: shuffleMode ?? existing.shuffle_mode,
     stream_mode: streamMode ?? existing.stream_mode,
     audio_language: audioLanguage ?? existing.audio_language,
+    audio_gain_db: audioGainDb ?? existing.audio_gain_db,
+    audio_normalize: audioNormalize !== undefined ? (audioNormalize ? 1 : 0) : existing.audio_normalize,
     logo_url: logoUrl !== undefined ? logoUrl : existing.logo_url,
   };
 
   try {
     db.prepare(`
       UPDATE channels
-      SET name = ?, number = ?, filters = ?, shuffle_mode = ?, stream_mode = ?, audio_language = ?, logo_url = ?, updated_at = datetime('now')
+      SET name = ?, number = ?, filters = ?, shuffle_mode = ?, stream_mode = ?, audio_language = ?, audio_gain_db = ?, audio_normalize = ?, logo_url = ?, updated_at = datetime('now')
       WHERE id = ?
-    `).run(updated.name, updated.number, updated.filters, updated.shuffle_mode, updated.stream_mode, updated.audio_language, updated.logo_url, req.params.id);
+    `).run(updated.name, updated.number, updated.filters, updated.shuffle_mode, updated.stream_mode, updated.audio_language, updated.audio_gain_db, updated.audio_normalize, updated.logo_url, req.params.id);
 
     const row = db.prepare("SELECT * FROM channels WHERE id = ?").get(req.params.id) as ChannelRow;
     invalidateSchedule(req.params.id);

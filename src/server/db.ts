@@ -31,13 +31,32 @@ db.exec(`
   )
 `);
 
-// Migrations
-const migrations = [
-  `ALTER TABLE channels ADD COLUMN stream_mode TEXT NOT NULL DEFAULT 'transcode'`,
-  `ALTER TABLE channels ADD COLUMN audio_language TEXT NOT NULL DEFAULT 'eng'`,
+// Migrations — additive columns only, each with a default, so an older build
+// still runs against a migrated database (it names its columns explicitly).
+const migrations: { column: string; sql: string }[] = [
+  { column: "stream_mode", sql: `ALTER TABLE channels ADD COLUMN stream_mode TEXT NOT NULL DEFAULT 'transcode'` },
+  { column: "audio_language", sql: `ALTER TABLE channels ADD COLUMN audio_language TEXT NOT NULL DEFAULT 'eng'` },
+  { column: "audio_gain_db", sql: `ALTER TABLE channels ADD COLUMN audio_gain_db REAL NOT NULL DEFAULT 0` },
+  { column: "audio_normalize", sql: `ALTER TABLE channels ADD COLUMN audio_normalize INTEGER NOT NULL DEFAULT 0` },
 ];
-for (const sql of migrations) {
-  try { db.exec(sql); } catch { /* Column already exists */ }
+const existingColumns = new Set(
+  (db.prepare("PRAGMA table_info(channels)").all() as { name: string }[]).map((c) => c.name),
+);
+const pending = migrations.filter((m) => !existingColumns.has(m.column));
+if (pending.length > 0) {
+  // Snapshot before altering a database that holds channels, so a bad
+  // migration can be undone by restoring the file. VACUUM INTO produces a
+  // consistent copy even in WAL mode, where copying the .db file is not safe.
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM channels").get() as { n: number };
+  if (n > 0 && DB_PATH !== ":memory:") {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupPath = `${DB_PATH}.pre-migration-${stamp}.bak`;
+    db.prepare("VACUUM INTO ?").run(backupPath);
+    console.log(`[db] backed up to ${backupPath} before adding: ${pending.map((m) => m.column).join(", ")}`);
+  }
+  db.transaction(() => {
+    for (const m of pending) db.exec(m.sql);
+  })();
 }
 
 export default db;
@@ -50,6 +69,8 @@ export interface ChannelRow {
   shuffle_mode: string;
   stream_mode: string;
   audio_language: string;
+  audio_gain_db: number;
+  audio_normalize: number;
   logo_url: string | null;
   created_at: string;
   updated_at: string;
@@ -64,6 +85,8 @@ export function rowToChannel(row: ChannelRow): Channel {
     shuffleMode: row.shuffle_mode as Channel["shuffleMode"],
     streamMode: (row.stream_mode || "transcode") as Channel["streamMode"],
     audioLanguage: row.audio_language || "eng",
+    audioGainDb: row.audio_gain_db ?? 0,
+    audioNormalize: row.audio_normalize === 1,
     logoUrl: row.logo_url ?? undefined,
   };
 }

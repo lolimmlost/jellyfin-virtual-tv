@@ -6,8 +6,13 @@ export interface Channel {
   shuffleMode: "random" | "sequential";
   streamMode: "transcode" | "copy";
   audioLanguage: string;
+  audioGainDb: number;      // fixed gain applied after normalization, dB
+  audioNormalize: boolean;  // EBU R128 loudness normalization (ffmpeg loudnorm)
   logoUrl?: string;
 }
+
+export const AUDIO_GAIN_DB_MIN = -20;
+export const AUDIO_GAIN_DB_MAX = 20;
 
 export interface ChannelFilter {
   genres?: string[];

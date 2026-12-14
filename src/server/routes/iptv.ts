@@ -8,6 +8,7 @@ import { getAllChannels, getSchedule, generateSchedule, getCurrentSlot, getFirst
 import { getAudioStreamIndex } from "../jellyfin-client.js";
 import { trackStreamStart, trackStreamEnd, trackError } from "../runtime-stats.js";
 import type { Channel, ScheduleSlot } from "../../shared/types.js";
+import { buildAudioFilter, redactSecrets } from "../ffmpeg-filters.js";
 
 export const iptvRouter = Router();
 
@@ -94,6 +95,12 @@ const TRANSCODE_AUDIO_ARGS = [
   "-ar", "48000",
   "-ac", "2",
 ];
+
+// Optional -af chain (loudnorm, gain) ahead of the fixed AAC encode.
+function audioArgs(channel: Channel): string[] {
+  const af = buildAudioFilter(channel);
+  return af ? ["-af", af, ...TRANSCODE_AUDIO_ARGS] : TRANSCODE_AUDIO_ARGS;
+}
 
 // Periodic cleanup of idle HLS sessions
 setInterval(() => {
@@ -250,12 +257,6 @@ async function writeConcatFile(
   writeFileSync(concatFile, concatContent);
 }
 
-// ffmpeg echoes the failing input URL, which carries api_key. stderr tails go
-// to the console and to /health/detailed (unauthenticated), so scrub it.
-export function redactSecrets(text: string): string {
-  return text.replace(/(api_key=)[^&\s'"]+/gi, "$1***");
-}
-
 // Parses ffmpeg's stderr stats ("time=HH:MM:SS.xx") to learn how much content
 // a batch has emitted. That value excludes -output_ts_offset, so it maps
 // directly onto the batch's schedule timeline.
@@ -343,7 +344,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
           "-map", "0:v:0",
           "-map", "0:a:0",
           ...TRANSCODE_VIDEO_ARGS,
-          ...TRANSCODE_AUDIO_ARGS,
+          ...audioArgs(channel),
           "-t", String(batchDurationSec),
           "-output_ts_offset", String(ptsOffset),
           "-f", "hls",
@@ -536,6 +537,8 @@ iptvRouter.post("/schedule/preview", async (req, res) => {
     shuffleMode: ch.shuffleMode || "random",
     streamMode: ch.streamMode || "transcode",
     audioLanguage: ch.audioLanguage || "eng",
+    audioGainDb: 0,
+    audioNormalize: false,
     logoUrl: ch.logoUrl,
   };
   try {
@@ -722,7 +725,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
           "-map", "0:v:0",
           "-map", "0:a:0",
           ...TRANSCODE_VIDEO_ARGS,
-          ...TRANSCODE_AUDIO_ARGS,
+          ...audioArgs(channel),
           "-t", String(batchDurationSec),
           "-output_ts_offset", String(ptsOffset),
           "-f", "mpegts",
