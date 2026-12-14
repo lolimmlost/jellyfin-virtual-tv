@@ -11,6 +11,7 @@
 - `/health` now checks the database and pending migrations and answers 503 when degraded (still no Jellyfin call); new `GET /api/server-info` reports version, API version and features (#22).
 - Cap concurrent ffmpeg streams with `MAX_CONCURRENT_STREAMS` (default 0, unlimited; over the cap a new stream gets 503 `stream_limit` with `Retry-After: 30`) and rate-limit `/api` to 300 requests a minute per IP, 30 for channel previews, with a 429 `rate_limited` (#25).
 - Error tracking with Sentry on the server and in the web UI (#26). Off unless `SENTRY_DSN` is set; the Jellyfin API key is scrubbed from events and breadcrumbs.
+- Upgraded to Express 5, which clears the moderate `qs` advisories from `npm audit --omit=dev`. Express 5 sends a rejected async route to the error handler itself, so #20's `asyncHandler` is gone, and the `/iptv` async routes, which were never wrapped, now get a 500 instead of an unhandled rejection. An HTTP smoke test (`test/smoke.test.ts`) runs the server against the mock Jellyfin in `npm test` (#30).
 
 ### Development
 - CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).

@@ -61,6 +61,13 @@ app.use(requestLogger());
 // No CORS headers unless CORS_ORIGIN lists the origin (GHSA-6pvf-7fpc-fr2w).
 app.use(corsMiddleware([...(CORS_ORIGIN ?? [])]));
 app.use(express.json());
+// Express 5 leaves req.body undefined when no body was parsed (Express 4 set
+// it to {}). The routes read fields off it directly, so keep the old default:
+// a POST with no JSON body gets a 400 from validation, not a TypeError.
+app.use((req, _res, next) => {
+  req.body ??= {};
+  next();
+});
 
 // Health check — used by Docker HEALTHCHECK. Database and schema only, never
 // Jellyfin: Jellyfin being down must not restart this container. 503 when degraded.
@@ -145,7 +152,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Vite builds hidden source maps for Sentry (#33). Keep them off the web.
 app.use((req, res, next) => (req.path.endsWith(".map") ? res.status(404).end() : next()));
 app.use(express.static(path.join(__dirname, "../client")));
-app.get("*", (_req, res) => {
+// "/{*splat}" is Express 5's catch-all (path-to-regexp 8); the braces make it
+// match "/" as well.
+app.get("/{*splat}", (_req, res) => {
   res.sendFile(path.join(__dirname, "../client/index.html"));
 });
 
@@ -157,7 +166,10 @@ addSentryErrorHandler(app);
 // { code, message, details } and anything else into a generic 500.
 app.use(errorMiddleware);
 
-const server = app.listen(PORT, "0.0.0.0", () => {
+const server = app.listen(PORT, "0.0.0.0", (err) => {
+  // Express 5 hands listen errors (EADDRINUSE and the like) to this callback
+  // instead of letting them crash the process. Rethrow so it still exits.
+  if (err) throw err;
   logger.info({ port: PORT }, "Virtual TV server running");
 });
 
