@@ -3,12 +3,14 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 // Every runtime setting the server reads goes through this file. Nothing else
-// in src/server reads process.env: call getEnv() instead. One exception:
-// logger.ts reads LOG_LEVEL and NODE_ENV itself, because the logger has to work
-// before (and while) the rest of the environment is validated.
+// in src/server reads process.env: call getEnv() instead. Two exceptions:
+// logger.ts gets LOG_LEVEL from readLogLevel() below, which reads only that
+// variable, because the logger has to work before (and while) the rest of the
+// environment is validated; and it reads NODE_ENV itself.
 //
 // Two kinds of problem are handled differently, on purpose:
-// - Missing Jellyfin settings and a malformed BASE_URL only warn. Dev against
+// - Missing Jellyfin settings, a malformed BASE_URL and an unknown LOG_LEVEL
+//   only warn. Dev against
 //   dev/mock-jellyfin.mjs starts without Jellyfin, and a bad BASE_URL used to
 //   come from Coolify itself (see CONTEXT.md), so crashing there would take
 //   the app down for a value it can live without.
@@ -38,7 +40,11 @@ export interface Env {
   readonly BACKUP_DIR: string;
   /** How many daily snapshots to keep. 0 turns backups off. */
   readonly BACKUP_KEEP: number;
+  readonly LOG_LEVEL: LogLevel;
 }
+
+export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
 
 export type EnvSource = Record<string, string | undefined>;
 
@@ -62,7 +68,29 @@ export const DEFAULTS = {
   // Unlimited until the owner picks a value, so behaviour doesn't change (#25).
   MAX_CONCURRENT_STREAMS: 0,
   BACKUP_KEEP: 14,
+  LOG_LEVEL: "info",
 } as const;
+
+/**
+ * Parse a LOG_LEVEL value: case and surrounding spaces are ignored, unset or
+ * empty means the default, and an unknown value falls back to the default
+ * with `invalid` set to what was given.
+ */
+export function parseLogLevel(raw: string | undefined): { level: LogLevel; invalid?: string } {
+  if (raw === undefined || raw.trim() === "") return { level: DEFAULTS.LOG_LEVEL };
+  const value = raw.trim().toLowerCase();
+  if ((LOG_LEVELS as readonly string[]).includes(value)) return { level: value as LogLevel };
+  return { level: DEFAULTS.LOG_LEVEL, invalid: raw };
+}
+
+/**
+ * LOG_LEVEL alone, without validating anything else, for logger.ts: the logger
+ * is created before getEnv() runs, so getEnv() can't be its source. An unknown
+ * value gives the default here; loadEnv() reports it as a warning.
+ */
+export function readLogLevel(source: EnvSource = process.env): LogLevel {
+  return parseLogLevel(source.LOG_LEVEL).level;
+}
 
 function isTimeZone(value: string): boolean {
   try {
@@ -154,6 +182,13 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
   const corsRaw = read("CORS_ORIGIN");
   const CORS_ORIGIN = corsRaw === undefined ? undefined : corsRaw.split(",").map((s) => s.trim()).filter(Boolean);
 
+  const logLevel = parseLogLevel(read("LOG_LEVEL"));
+  if (logLevel.invalid !== undefined) {
+    warnings.push(
+      `WARNING: LOG_LEVEL is not a valid level (got: "${logLevel.invalid}"). Using "${DEFAULTS.LOG_LEVEL}". Allowed: ${LOG_LEVELS.join(", ")}.`,
+    );
+  }
+
   if (issues.length > 0) throw new EnvError(issues);
 
   const env: Env = {
@@ -171,6 +206,7 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
     NODE_ENV: read("NODE_ENV"),
     BACKUP_DIR: read("BACKUP_DIR") ?? path.join(path.dirname(DB_PATH), "backups"),
     BACKUP_KEEP,
+    LOG_LEVEL: logLevel.level,
   };
   return { env: Object.freeze(env), warnings };
 }
