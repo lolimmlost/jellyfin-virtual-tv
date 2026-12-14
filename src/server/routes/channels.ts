@@ -3,27 +3,10 @@ import db, { rowToChannel, type ChannelRow } from "../db.js";
 import { newId } from "../utils.js";
 import { invalidateSchedule } from "../schedule.js";
 import { fetchItemsForFilter } from "../jellyfin-client.js";
-import { AUDIO_GAIN_DB_MIN, AUDIO_GAIN_DB_MAX, type Channel, type ChannelFilter } from "../../shared/types.js";
+import type { Channel, ChannelFilter } from "../../shared/types.js";
+import { validateChannelInput } from "../channel-validation.js";
 
 export const channelRouter = Router();
-
-const VALID_SHUFFLE_MODES = ["random", "sequential"] as const;
-const VALID_STREAM_MODES = ["transcode", "copy"] as const;
-
-// Returns an error message, or null when the (optional) audio fields are valid.
-// The gain is interpolated into an ffmpeg filter string, so it must be a
-// finite number — never a string.
-function validateAudioSettings(audioGainDb: unknown, audioNormalize: unknown): string | null {
-  if (audioGainDb !== undefined &&
-      (typeof audioGainDb !== "number" || !Number.isFinite(audioGainDb) ||
-       audioGainDb < AUDIO_GAIN_DB_MIN || audioGainDb > AUDIO_GAIN_DB_MAX)) {
-    return `audioGainDb must be a number between ${AUDIO_GAIN_DB_MIN} and ${AUDIO_GAIN_DB_MAX}`;
-  }
-  if (audioNormalize !== undefined && typeof audioNormalize !== "boolean") {
-    return "audioNormalize must be a boolean";
-  }
-  return null;
-}
 
 // List all channels
 channelRouter.get("/", (_req, res) => {
@@ -46,25 +29,9 @@ channelRouter.get("/:id", (req, res) => {
 channelRouter.post("/", (req, res) => {
   const { name, number, filters, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl } = req.body;
 
-  if (!name || typeof name !== "string") {
-    res.status(400).json({ error: "name is required" });
-    return;
-  }
-  if (!number || typeof number !== "number" || number < 1) {
-    res.status(400).json({ error: "number must be a positive integer" });
-    return;
-  }
-  if (shuffleMode && !(VALID_SHUFFLE_MODES as readonly string[]).includes(shuffleMode)) {
-    res.status(400).json({ error: "shuffleMode must be 'random' or 'sequential'" });
-    return;
-  }
-  if (streamMode && !(VALID_STREAM_MODES as readonly string[]).includes(streamMode)) {
-    res.status(400).json({ error: "streamMode must be 'transcode' or 'copy'" });
-    return;
-  }
-  const audioError = validateAudioSettings(audioGainDb, audioNormalize);
-  if (audioError) {
-    res.status(400).json({ error: audioError });
+  const error = validateChannelInput(req.body, "create");
+  if (error) {
+    res.status(400).json({ error });
     return;
   }
 
@@ -98,17 +65,9 @@ channelRouter.put("/:id", (req, res) => {
 
   const { name, number, filters, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl } = req.body;
 
-  if (shuffleMode && !(VALID_SHUFFLE_MODES as readonly string[]).includes(shuffleMode)) {
-    res.status(400).json({ error: "shuffleMode must be 'random' or 'sequential'" });
-    return;
-  }
-  if (streamMode && !(VALID_STREAM_MODES as readonly string[]).includes(streamMode)) {
-    res.status(400).json({ error: "streamMode must be 'transcode' or 'copy'" });
-    return;
-  }
-  const audioError = validateAudioSettings(audioGainDb, audioNormalize);
-  if (audioError) {
-    res.status(400).json({ error: audioError });
+  const error = validateChannelInput(req.body, "update");
+  if (error) {
+    res.status(400).json({ error });
     return;
   }
 

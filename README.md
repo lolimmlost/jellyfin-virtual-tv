@@ -183,6 +183,14 @@ This starts both the Express API server (port 3000) and the Vite dev server (por
 
 In dev mode `version.json` isn't generated, so `/health` reports `version: "unknown"` — that's expected.
 
+```bash
+npm run typecheck   # tsc --noEmit
+npm test            # unit tests (node:test) for the pure modules in test/
+dev/e2e-stream.sh   # end-to-end stream check against a mock Jellyfin (needs ffmpeg)
+```
+
+CI runs typecheck, tests and the production build on every pull request.
+
 ## API Endpoints
 
 ### System
@@ -404,6 +412,10 @@ db.transaction(() => {
   for (const c of ["audio_gain_db", "audio_normalize"]) db.exec(`ALTER TABLE channels DROP COLUMN ${c}`);
 })();'
 ```
+
+## Contributing
+
+Contributions are welcome — bug reports, fixes, and features alike. Issues labelled [`good first issue`](https://github.com/lolimmlost/jellyfin-virtual-tv/labels/good%20first%20issue) and [`help wanted`](https://github.com/lolimmlost/jellyfin-virtual-tv/labels/help%20wanted) are a good place to start. For a pull request: keep it focused on one change, run `npm run typecheck && npm test`, add a test when you touch a pure module (`src/shared/schedule-core.ts`, `src/server/ffmpeg-filters.ts`, `src/server/channel-validation.ts`), and add a line under *Unreleased* in `CHANGELOG.md`. For anything touching the stream pipeline, say how you tested playback (`dev/e2e-stream.sh`, a real player, or both).
 
 ## License
 

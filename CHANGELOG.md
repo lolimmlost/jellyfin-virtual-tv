@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-12-13
 
 ### Added
 - **Loudness normalization** per channel: evens out volume between episodes,
@@ -16,6 +16,15 @@
 - Database migrations now run in one transaction, and the server snapshots the
   database first (`virtual-tv.db.pre-migration-<timestamp>.bak`, logged as
   `[db] backed up to …`) when it already holds channels.
+- `PUT /api/channels/:id` now rejects an empty `name` or a non-positive
+  `number` when they are sent (previously only `POST` checked them). Channel
+  input validation lives in one place, `src/server/channel-validation.ts`.
+
+### Development
+- Unit tests (`npm test`, Node's built-in test runner) for the schedule
+  engine, ffmpeg filter building, secret redaction and channel validation.
+- CI on every pull request: typecheck, tests, production build.
+- README: *Contributing* section.
 
 ### Upgrading
 - Existing channels default to normalization off and 0 dB gain, so they sound
