@@ -10,6 +10,7 @@
 - **Graceful shutdown** on SIGTERM/SIGINT: stops every ffmpeg (live `/stream` and HLS), removes the HLS temp folders, checkpoints and closes SQLite, then exits 0 within 8s, before Docker's SIGKILL (#24).
 - `/health` now checks the database and pending migrations and answers 503 when degraded (still no Jellyfin call); new `GET /api/server-info` reports version, API version and features (#22).
 - Cap concurrent ffmpeg streams with `MAX_CONCURRENT_STREAMS` (default 0, unlimited; over the cap a new stream gets 503 `stream_limit` with `Retry-After: 30`) and rate-limit `/api` to 300 requests a minute per IP, 30 for channel previews, with a 429 `rate_limited` (#25).
+- Error tracking with Sentry on the server and in the web UI (#26). Off unless `SENTRY_DSN` is set; the Jellyfin API key is scrubbed from events and breadcrumbs.
 
 ### Development
 - CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).

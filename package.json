@@ -18,6 +18,8 @@
     "format": "biome format --write ."
   },
   "dependencies": {
+    "@sentry/node": "^11.27.0",
+    "@sentry/react": "^11.27.0",
     "better-sqlite3": "^11.0.0",
     "cors": "^2.8.5",
     "express": "^4.21.0",
