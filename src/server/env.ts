@@ -1,0 +1,173 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+// Every runtime setting the server reads goes through this file. Nothing else
+// in src/server reads process.env: call getEnv() instead. One exception:
+// logger.ts reads LOG_LEVEL and NODE_ENV itself, because the logger has to work
+// before (and while) the rest of the environment is validated.
+//
+// Two kinds of problem are handled differently, on purpose:
+// - Missing Jellyfin settings and a malformed BASE_URL only warn. Dev against
+//   dev/mock-jellyfin.mjs starts without Jellyfin, and a bad BASE_URL used to
+//   come from Coolify itself (see CONTEXT.md), so crashing there would take
+//   the app down for a value it can live without.
+// - Anything else that is set but invalid (PORT, SCHEDULE_TZ,
+//   CHANNEL_ITEM_LIMIT, JELLYFIN_URL) throws an EnvError that lists every bad
+//   variable, and the server exits 1 at startup (see check-env.ts).
+
+export interface Env {
+  /** Jellyfin server URL, kept exactly as set (no trailing-slash cleanup). */
+  readonly JELLYFIN_URL?: string;
+  readonly JELLYFIN_API_KEY?: string;
+  /** External URL baked into M3U stream URLs. Unset when missing or malformed. */
+  readonly BASE_URL?: string;
+  readonly PORT: number;
+  readonly DB_PATH: string;
+  /** Origins allowed cross-origin access. Unset or empty means none (same-origin only); "*" allows all. */
+  readonly CORS_ORIGIN?: readonly string[];
+  readonly SCHEDULE_TZ: string;
+  readonly CHANNEL_ITEM_LIMIT: number;
+  readonly SOURCE_COMMIT?: string;
+}
+
+export type EnvSource = Record<string, string | undefined>;
+
+export class EnvError extends Error {
+  readonly issues: readonly string[];
+
+  constructor(issues: string[]) {
+    super(`Invalid environment:\n${issues.map((i) => `  - ${i}`).join("\n")}`);
+    this.name = "EnvError";
+    this.issues = issues;
+  }
+}
+
+export const DEFAULTS = {
+  PORT: 3000,
+  // Same place as before: data/ at the repo root (or /app/data in the image),
+  // resolved from this file's directory, which is also db.ts's directory.
+  DB_PATH: path.join(path.dirname(fileURLToPath(import.meta.url)), "../../data/virtual-tv.db"),
+  SCHEDULE_TZ: "America/Los_Angeles",
+  CHANNEL_ITEM_LIMIT: 5000,
+} as const;
+
+function isTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+const wholeNumber = (min: number, max: number) =>
+  z
+    .string()
+    .regex(/^\d+$/, "must be a whole number")
+    .transform(Number)
+    .pipe(z.number().int().min(min, `must be at least ${min}`).max(max, `must be at most ${max}`));
+
+const schemas = {
+  JELLYFIN_URL: z.string().refine(isHttpUrl, "must be an http(s) URL, e.g. http://jellyfin:8096"),
+  PORT: wholeNumber(1, 65535),
+  SCHEDULE_TZ: z.string().refine(isTimeZone, "must be an IANA time zone, e.g. America/Los_Angeles"),
+  CHANNEL_ITEM_LIMIT: wholeNumber(1, Number.MAX_SAFE_INTEGER),
+  // Same check as before the schema: scheme://host at the start.
+  BASE_URL: z.string().regex(/^https?:\/\/[^\s/]+/i),
+};
+
+/**
+ * Validate an environment. Pure: reads only `source`, logs nothing.
+ * Throws EnvError listing every fatal problem; returns non-fatal ones as warnings.
+ */
+export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
+  const warnings: string[] = [];
+  const issues: string[] = [];
+
+  // An empty string counts as unset, as the old `process.env.X || default` did.
+  const read = (name: string): string | undefined => {
+    const value = source[name];
+    return value === "" ? undefined : value;
+  };
+
+  // Unset → undefined. Set but invalid → recorded as an issue, undefined.
+  const parse = <T>(name: keyof typeof schemas, schema: z.ZodType<T, string>): T | undefined => {
+    const raw = read(name);
+    if (raw === undefined) return undefined;
+    const result = schema.safeParse(raw);
+    if (result.success) return result.data;
+    // JELLYFIN_URL can carry credentials, so its value is never echoed.
+    const shown = name === "JELLYFIN_URL" ? "" : ` (got "${raw}")`;
+    issues.push(`${name}: ${result.error.issues[0]?.message ?? "invalid"}${shown}`);
+    return undefined;
+  };
+
+  const JELLYFIN_URL = parse("JELLYFIN_URL", schemas.JELLYFIN_URL);
+  const JELLYFIN_API_KEY = read("JELLYFIN_API_KEY");
+  if (!read("JELLYFIN_URL") || !JELLYFIN_API_KEY) {
+    warnings.push("WARNING: JELLYFIN_URL and/or JELLYFIN_API_KEY not set. Jellyfin features will be unavailable.");
+  }
+
+  let BASE_URL = read("BASE_URL");
+  if (BASE_URL !== undefined && !schemas.BASE_URL.safeParse(BASE_URL).success) {
+    warnings.push(
+      `WARNING: BASE_URL is not a valid URL (got: "${BASE_URL}"). Ignoring it and falling back to request-based detection. Set BASE_URL to something like "http://your-host:3336".`,
+    );
+    BASE_URL = undefined;
+  }
+
+  const PORT = parse("PORT", schemas.PORT) ?? DEFAULTS.PORT;
+  const SCHEDULE_TZ = parse("SCHEDULE_TZ", schemas.SCHEDULE_TZ) ?? DEFAULTS.SCHEDULE_TZ;
+  const CHANNEL_ITEM_LIMIT = parse("CHANNEL_ITEM_LIMIT", schemas.CHANNEL_ITEM_LIMIT) ?? DEFAULTS.CHANNEL_ITEM_LIMIT;
+
+  // Same parsing as parseCorsOrigins in cors.ts: split, trim, drop empties.
+  const corsRaw = read("CORS_ORIGIN");
+  const CORS_ORIGIN = corsRaw === undefined ? undefined : corsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+
+  if (issues.length > 0) throw new EnvError(issues);
+
+  const env: Env = {
+    JELLYFIN_URL,
+    JELLYFIN_API_KEY,
+    BASE_URL,
+    PORT,
+    DB_PATH: read("DB_PATH") ?? DEFAULTS.DB_PATH,
+    CORS_ORIGIN: CORS_ORIGIN && Object.freeze(CORS_ORIGIN),
+    SCHEDULE_TZ,
+    CHANNEL_ITEM_LIMIT,
+    SOURCE_COMMIT: read("SOURCE_COMMIT"),
+  };
+  return { env: Object.freeze(env), warnings };
+}
+
+let cached: Env | undefined;
+let cachedWarnings: readonly string[] = [];
+
+/**
+ * The validated process environment, loaded once. Throws EnvError if the
+ * environment is invalid. Non-fatal warnings are kept for envWarnings();
+ * check-env.ts logs them at startup.
+ */
+export function getEnv(): Env {
+  if (!cached) {
+    const { env, warnings } = loadEnv(process.env);
+    cachedWarnings = warnings;
+    cached = env;
+  }
+  return cached;
+}
+
+/** Non-fatal warnings from the last successful getEnv(). */
+export function envWarnings(): readonly string[] {
+  return cachedWarnings;
+}

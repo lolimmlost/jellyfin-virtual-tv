@@ -6,6 +6,7 @@ import { fetchItemsForFilter } from "../jellyfin-client.js";
 import type { Channel, ChannelFilter } from "../../shared/types.js";
 import { validateChannelInput } from "../channel-validation.js";
 import { withChannelDefaults } from "../../shared/channel-defaults.js";
+import { asyncHandler, conflict, notFound, validation } from "../errors.js";
 
 export const channelRouter = Router();
 
@@ -19,10 +20,7 @@ channelRouter.get("/", (_req, res) => {
 // Get single channel
 channelRouter.get("/:id", (req, res) => {
   const row = db.prepare("SELECT * FROM channels WHERE id = ?").get(req.params.id) as ChannelRow | undefined;
-  if (!row) {
-    res.status(404).json({ error: "Channel not found" });
-    return;
-  }
+  if (!row) throw notFound("Channel not found");
   res.json({ channel: rowToChannel(row) });
 });
 
@@ -31,10 +29,7 @@ channelRouter.post("/", (req, res) => {
   const { name, number, filters, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl } = req.body;
 
   const error = validateChannelInput(req.body, "create");
-  if (error) {
-    res.status(400).json({ error });
-    return;
-  }
+  if (error) throw validation(error);
 
   const ch = withChannelDefaults(
     { id: newId(), name, number, filters: filters || {}, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl },
@@ -51,8 +46,7 @@ channelRouter.post("/", (req, res) => {
     res.status(201).json({ channel: rowToChannel(row) });
   } catch (err: unknown) {
     if (err instanceof Error && (err as Error & { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") {
-      res.status(409).json({ error: `Channel number ${number} is already taken` });
-      return;
+      throw conflict(`Channel number ${number} is already taken`);
     }
     throw err;
   }
@@ -61,18 +55,12 @@ channelRouter.post("/", (req, res) => {
 // Update channel
 channelRouter.put("/:id", (req, res) => {
   const existing = db.prepare("SELECT * FROM channels WHERE id = ?").get(req.params.id) as ChannelRow | undefined;
-  if (!existing) {
-    res.status(404).json({ error: "Channel not found" });
-    return;
-  }
+  if (!existing) throw notFound("Channel not found");
 
   const { name, number, filters, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl } = req.body;
 
   const error = validateChannelInput(req.body, "update");
-  if (error) {
-    res.status(400).json({ error });
-    return;
-  }
+  if (error) throw validation(error);
 
   const updated = {
     name: name ?? existing.name,
@@ -98,15 +86,14 @@ channelRouter.put("/:id", (req, res) => {
     res.json({ channel: rowToChannel(row) });
   } catch (err: unknown) {
     if (err instanceof Error && (err as Error & { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") {
-      res.status(409).json({ error: `Channel number ${number} is already taken` });
-      return;
+      throw conflict(`Channel number ${number} is already taken`);
     }
     throw err;
   }
 });
 
 // Preview filter results — returns count + sample items without creating a channel
-channelRouter.post("/preview", async (req, res) => {
+channelRouter.post("/preview", asyncHandler(async (req, res) => {
   const filters = (req.body.filters || {}) as ChannelFilter;
   const items = await fetchItemsForFilter(filters, 50);
   res.json({
@@ -120,15 +107,12 @@ channelRouter.post("/preview", async (req, res) => {
       SeriesId: i.SeriesId,
     })),
   });
-});
+}));
 
 // Delete channel
 channelRouter.delete("/:id", (req, res) => {
   const result = db.prepare("DELETE FROM channels WHERE id = ?").run(req.params.id);
-  if (result.changes === 0) {
-    res.status(404).json({ error: "Channel not found" });
-    return;
-  }
+  if (result.changes === 0) throw notFound("Channel not found");
   invalidateSchedule(req.params.id);
   res.json({ deleted: req.params.id });
 });

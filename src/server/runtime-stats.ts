@@ -11,47 +11,66 @@ interface ErrorEntry {
   timestamp: string;
 }
 
+export interface StreamEndOptions {
+  // True when the server stopped ffmpeg itself (viewer disconnected, HLS
+  // session torn down). ffmpeg exits non-zero on SIGTERM, so without this
+  // every tune-out would count as a failure.
+  stoppedByUs: boolean;
+}
+
 const MAX_ERRORS = 50;
 
-const activeStreams = new Map<number, StreamEntry>();
-let nextStreamId = 0;
-let totalStreamStarts = 0;
-let totalStreamFailures = 0;
-const recentErrors: ErrorEntry[] = [];
+export function createStreamStats() {
+  const activeStreams = new Map<number, StreamEntry>();
+  let nextStreamId = 0;
+  let totalStreamStarts = 0;
+  let totalStreamFailures = 0;
+  const recentErrors: ErrorEntry[] = [];
 
-export function trackStreamStart(channelId: string): number {
-  const id = nextStreamId++;
-  activeStreams.set(id, { channelId, startedAt: Date.now() });
-  totalStreamStarts++;
-  return id;
-}
-
-export function trackStreamEnd(streamId: number, exitCode: number | null): void {
-  activeStreams.delete(streamId);
-  if (exitCode !== null && exitCode !== 0) {
-    totalStreamFailures++;
+  function trackStreamStart(channelId: string): number {
+    const id = nextStreamId++;
+    activeStreams.set(id, { channelId, startedAt: Date.now() });
+    totalStreamStarts++;
+    return id;
   }
-}
 
-export function trackError(message: string): void {
-  recentErrors.push({ message, timestamp: new Date().toISOString() });
-  if (recentErrors.length > MAX_ERRORS) {
-    recentErrors.shift();
+  function trackStreamEnd(streamId: number, exitCode: number | null, { stoppedByUs }: StreamEndOptions): void {
+    activeStreams.delete(streamId);
+    if (!stoppedByUs && exitCode !== null && exitCode !== 0) {
+      totalStreamFailures++;
+    }
   }
+
+  function trackError(message: string): void {
+    recentErrors.push({ message, timestamp: new Date().toISOString() });
+    if (recentErrors.length > MAX_ERRORS) {
+      recentErrors.shift();
+    }
+  }
+
+  function getStreamStats() {
+    const now = Date.now();
+    const oneHourAgo = new Date(now - 60 * 60 * 1000).toISOString();
+    const recentFailureCount = recentErrors.filter((e) => e.timestamp > oneHourAgo).length;
+    const lastError = recentErrors[recentErrors.length - 1] ?? null;
+
+    return {
+      active: activeStreams.size,
+      totalStarts: totalStreamStarts,
+      totalFailures: totalStreamFailures,
+      recentFailures: recentFailureCount,
+      lastError: lastError?.message ?? null,
+      lastErrorAt: lastError?.timestamp ?? null,
+    };
+  }
+
+  return { trackStreamStart, trackStreamEnd, trackError, getStreamStats };
 }
 
-export function getStreamStats() {
-  const now = Date.now();
-  const oneHourAgo = new Date(now - 60 * 60 * 1000).toISOString();
-  const recentFailureCount = recentErrors.filter((e) => e.timestamp > oneHourAgo).length;
-  const lastError = recentErrors[recentErrors.length - 1] ?? null;
+// Process-wide instance used by the server.
+const defaultStats = createStreamStats();
 
-  return {
-    active: activeStreams.size,
-    totalStarts: totalStreamStarts,
-    totalFailures: totalStreamFailures,
-    recentFailures: recentFailureCount,
-    lastError: lastError?.message ?? null,
-    lastErrorAt: lastError?.timestamp ?? null,
-  };
-}
+export const trackStreamStart = defaultStats.trackStreamStart;
+export const trackStreamEnd = defaultStats.trackStreamEnd;
+export const trackError = defaultStats.trackError;
+export const getStreamStats = defaultStats.getStreamStats;

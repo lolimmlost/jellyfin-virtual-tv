@@ -1,28 +1,24 @@
+import "./check-env.js"; // must stay first: validates env before db.ts opens the database
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readFileSync } from "fs";
-import cors from "cors";
+import { corsMiddleware } from "./cors.js";
 import "./db.js"; // Initialize database on startup
+import { getEnv } from "./env.js";
 import { jellyfinRouter } from "./routes/jellyfin.js";
 import { iptvRouter } from "./routes/iptv.js";
 import { channelRouter } from "./routes/channels.js";
 import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.js";
 import { getStreamStats } from "./runtime-stats.js";
+import { logger, requestLogger } from "./logger.js";
+import { errorMiddleware, notFound } from "./errors.js";
 
-// Warn about missing Jellyfin config at startup
-if (!process.env.JELLYFIN_URL || !process.env.JELLYFIN_API_KEY) {
-  console.warn("WARNING: JELLYFIN_URL and/or JELLYFIN_API_KEY not set. Jellyfin features will be unavailable.");
-}
+const healthLog = logger.child({ component: "health" });
 
-// Validate BASE_URL — it gets baked into M3U stream URLs, so a malformed value
-// silently breaks Jellyfin's tuner integration. If it doesn't look like
-// scheme://host, drop it so the IPTV routes fall back to per-request detection
-// and log a loud warning rather than serving broken URLs.
-if (process.env.BASE_URL && !/^https?:\/\/[^\s/]+/i.test(process.env.BASE_URL)) {
-  console.warn(`WARNING: BASE_URL is not a valid URL (got: "${process.env.BASE_URL}"). Ignoring it and falling back to request-based detection. Set BASE_URL to something like "http://your-host:3336".`);
-  delete process.env.BASE_URL;
-}
+// Missing Jellyfin settings and a malformed BASE_URL are warned about at
+// startup (check-env.ts logs getEnv()'s warnings). A malformed BASE_URL is
+// treated as unset, so the IPTV routes fall back to per-request detection.
 
 // Resolve the running version. Priority:
 //   1. SOURCE_COMMIT env (Coolify exposes this automatically at runtime)
@@ -44,17 +40,18 @@ const versionInfo: { version: string; builtAt: string } = (() => {
     } catch {}
     return {};
   })();
-  const sourceCommit = process.env.SOURCE_COMMIT;
+  const sourceCommit = getEnv().SOURCE_COMMIT;
   const version = sourceCommit ? sourceCommit.slice(0, 7) : (fromFile.version || "unknown");
   const builtAt = fromFile.builtAt || "unknown";
   return { version, builtAt };
 })();
 
 const app = express();
-const PORT = parseInt(process.env.PORT || "3000", 10);
+const { PORT, CORS_ORIGIN } = getEnv();
 
-const corsOrigin = process.env.CORS_ORIGIN;
-app.use(cors(corsOrigin ? { origin: corsOrigin.split(",").map((s) => s.trim()) } : undefined));
+app.use(requestLogger());
+// No CORS headers unless CORS_ORIGIN lists the origin (GHSA-6pvf-7fpc-fr2w).
+app.use(corsMiddleware([...(CORS_ORIGIN ?? [])]));
 app.use(express.json());
 
 // Health check (simple — used by Docker HEALTHCHECK)
@@ -77,14 +74,13 @@ app.get("/health/detailed", async (_req, res) => {
         emptyChannels.push(ch.name);
       }
     } catch (err) {
-      console.warn(`[health] schedule check failed for ${ch.name}:`, err instanceof Error ? err.message : err);
+      healthLog.warn({ channel: ch.name, error: err instanceof Error ? err.message : String(err) }, "schedule check failed");
       emptyChannels.push(ch.name);
     }
   }
 
   let jellyfin = { reachable: false, serverName: "" };
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (jellyfinUrl && apiKey) {
     try {
       const resp = await fetch(`${jellyfinUrl}/System/Info`, {
@@ -96,7 +92,7 @@ app.get("/health/detailed", async (_req, res) => {
         jellyfin = { reachable: true, serverName: info.ServerName || "" };
       }
     } catch (err) {
-      console.warn("[health] Jellyfin unreachable:", err instanceof Error ? err.message : err);
+      healthLog.warn({ error: err instanceof Error ? err.message : String(err) }, "Jellyfin unreachable");
     }
   }
 
@@ -115,6 +111,8 @@ app.get("/health/detailed", async (_req, res) => {
 // API routes
 app.use("/api/jellyfin", jellyfinRouter);
 app.use("/api/channels", channelRouter);
+// Unknown /api paths get a 404 envelope instead of falling through to the SPA.
+app.use("/api", (_req, _res, next) => next(notFound("API route not found")));
 
 // IPTV endpoints (M3U + XMLTV + streams)
 app.use("/iptv", iptvRouter);
@@ -126,6 +124,10 @@ app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "../client/index.html"));
 });
 
+// Central error handler: must come after every router. Turns AppError into
+// { code, message, details } and anything else into a generic 500.
+app.use(errorMiddleware);
+
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Virtual TV server running on port ${PORT}`);
+  logger.info({ port: PORT }, "Virtual TV server running");
 });

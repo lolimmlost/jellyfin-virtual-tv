@@ -2,7 +2,39 @@
 
 ## Unreleased
 
+- Settings are checked at startup by one schema (`src/server/env.ts`). A set but invalid `PORT`, `SCHEDULE_TZ`, `CHANNEL_ITEM_LIMIT` or `JELLYFIN_URL` now stops the server with an error naming each bad variable; missing Jellyfin settings and a malformed `BASE_URL` still only warn (#18).
+- Database migrations are versioned and tracked in `PRAGMA user_version` (`src/server/migrations.ts`); the server refuses to start on a database newer than the build, and only snapshots before a version that changes the schema (#21).
+- Server logs are structured (pino): JSON lines in production, readable in dev, `LOG_LEVEL` sets the level, every response gets an `X-Request-Id`, and API keys are scrubbed from every log line (#19).
+- **Changed (API error bodies change shape):** every `/api` error is now `{ code, message, details? }` instead of `{ error }`, raw error messages are never returned (Jellyfin failures are a 502 `upstream`, unknown errors a 500 `internal`), and the UI shows the server's message when a create, save or delete fails, such as "Channel number 5 is already taken" (#20).
 - Channel setting defaults live in one place, `src/shared/channel-defaults.ts`; the server and the channel editor both use it, and the editor now saves its whole draft (#12).
+
+### Development
+- CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).
+- Repo docs: `CLAUDE.md`, `SECURITY.md`, `CONTRIBUTING.md` (moved out of the README), a pull request template and a code of conduct (Contributor Covenant 2.1).
+
+### Removed
+- Unused `fast-xml-parser` dependency (the XMLTV guide is built by hand), which
+  clears its two moderate `npm audit` advisories. (#16)
+
+### Fixed
+- Viewer disconnects no longer count as stream failures in `/health/detailed` (`streams.totalFailures`). (#23)
+
+## 1.1.1 — 2026-12-14
+
+### Security
+- **Cross-origin access is now off by default** (GHSA-6pvf-7fpc-fr2w). Before
+  this release the server sent `Access-Control-Allow-Origin: *` unless
+  `CORS_ORIGIN` was set. So any web page opened in a browser that could reach
+  the app could read the Jellyfin library through `/api/jellyfin/*` (which
+  uses the server's API key) and create, change or delete channels. Now no
+  CORS headers are sent unless the origin is listed in `CORS_ORIGIN`.
+  `CORS_ORIGIN=*` keeps the old behaviour as an explicit choice.
+
+### Upgrading
+- Nothing to do for the channel UI, Jellyfin and IPTV players: they are
+  same-origin or not browsers.
+- If a browser app on another origin (a dashboard, say) calls the API or
+  plays streams directly, add its origin to `CORS_ORIGIN`.
 
 ## 1.1.0 — 2026-12-13
 

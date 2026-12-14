@@ -4,6 +4,7 @@ import { withChannelDefaults } from "../shared/channel-defaults";
 import { c, font, inputStyle, buttonStyle, componentCss } from "./theme";
 import { NowPlaying } from "./components/NowPlaying";
 import { ScheduleGuide } from "./components/ScheduleGuide";
+import * as api from "./api";
 
 // ── Keyword Parser ──────────────────────────────────────────────
 
@@ -112,6 +113,13 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [status, setStatus] = useState<{ connected: boolean; serverName?: string } | null>(null);
+  // Server message from the last failed save/delete, shown in the editor or
+  // detail view it came from. Tagged with the selection and mode, so it goes
+  // away when either changes.
+  const [actionError, setActionError] = useState<{ key: string; message: string } | null>(null);
+  const actionErrorKey = `${selectedId}:${editing}`;
+  const visibleActionError = actionError?.key === actionErrorKey ? actionError.message : null;
+  const showActionError = (err: unknown) => setActionError({ key: actionErrorKey, message: api.errorMessage(err) });
   const [showSidebar, setShowSidebar] = useState(true);
   const isMobile = useIsMobile();
 
@@ -164,8 +172,7 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
 
   useEffect(() => {
     loadChannels();
-    fetch("/api/jellyfin/status")
-      .then((r) => r.json())
+    api.getJellyfinStatus()
       .then(setStatus)
       .catch(() => setStatus({ connected: false }));
   }, []);
@@ -181,9 +188,8 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
   }, [editing]);
 
   function loadChannels() {
-    fetch("/api/channels")
-      .then((r) => r.json())
-      .then((data) => setChannels(data.channels || []))
+    api.listChannels()
+      .then(setChannels)
       .catch((err) => console.error("Failed to load channels:", err));
   }
 
@@ -193,44 +199,42 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
       name: `Channel ${maxNum + 1}`,
       number: maxNum + 1,
       filters: {},
-      shuffleMode: "random",
+      shuffleMode: "random" as const,
     };
-    const res = await fetch("/api/channels", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setChannels((prev) => [...prev, data.channel]);
-      setSelectedId(data.channel.id);
+    try {
+      const channel = await api.createChannel(body);
+      setChannels((prev) => [...prev, channel]);
+      setSelectedId(channel.id);
       setEditing(true);
+    } catch (err) {
+      showActionError(err);
     }
   }
 
   async function saveChannel(updated: Channel) {
-    // Send the whole draft so a new setting is saved without listing it here.
-    const { id, ...body } = updated;
-    const res = await fetch(`/api/channels/${id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setChannels((prev) => prev.map((ch) => (ch.id === data.channel.id ? data.channel : ch)));
+    setActionError(null);
+    try {
+      // Send the whole draft so a new setting is saved without listing it here.
+      const { id, ...input } = updated;
+      const channel = await api.updateChannel(id, input);
+      setChannels((prev) => prev.map((ch) => (ch.id === channel.id ? channel : ch)));
       setEditing(false);
+    } catch (err) {
+      showActionError(err);
     }
   }
 
   async function deleteChannel(id: string) {
-    const res = await fetch(`/api/channels/${id}`, { method: "DELETE" });
-    if (res.ok) {
+    setActionError(null);
+    try {
+      await api.deleteChannel(id);
       setChannels((prev) => prev.filter((ch) => ch.id !== id));
       if (selectedId === id) {
         setSelectedId(null);
         setEditing(false);
       }
+    } catch (err) {
+      showActionError(err);
     }
   }
 
@@ -348,8 +352,9 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
           {selectedChannel && !editing && (
             <ChannelDetail
               channel={selectedChannel}
-              onEdit={() => setEditing(true)}
+              onEdit={() => { setActionError(null); setEditing(true); }}
               onDelete={() => deleteChannel(selectedChannel.id)}
+              error={visibleActionError}
             />
           )}
           {selectedChannel && editing && (
@@ -358,6 +363,7 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
               channel={selectedChannel}
               onSave={saveChannel}
               onCancel={() => setEditing(false)}
+              error={visibleActionError}
             />
           )}
           {!selectedChannel && (
@@ -386,12 +392,13 @@ function QuickCreate({ onCreated, existingCount }: {
   const [tags, setTags] = useState<string[]>([]);
   const [preview, setPreview] = useState<{ count: number; parsed: ReturnType<typeof parseKeywords> } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
 
   // Fetch genres + tags once
   useEffect(() => {
-    fetch("/api/jellyfin/genres").then((r) => r.json()).then((d) => setGenres(d.genres || [])).catch(() => {});
-    fetch("/api/jellyfin/tags").then((r) => r.json()).then((d) => setTags(d.tags || [])).catch(() => {});
+    api.listGenres().then(setGenres).catch(() => {});
+    api.listTags().then(setTags).catch(() => {});
   }, []);
 
   // Debounced preview
@@ -402,15 +409,8 @@ function QuickCreate({ onCreated, existingCount }: {
       const parsed = parseKeywords(input, genres, tags);
       if (Object.keys(parsed.filters).length === 0) { setPreview(null); return; }
       try {
-        const res = await fetch("/api/channels/preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ filters: parsed.filters }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setPreview({ count: data.count, parsed });
-        }
+        const data = await api.previewChannelFilters(parsed.filters);
+        setPreview({ count: data.count, parsed });
       } catch {}
     }, 400);
   }, [input, genres, tags]);
@@ -419,39 +419,33 @@ function QuickCreate({ onCreated, existingCount }: {
     if (!preview) return;
     setLoading(true);
     const { name, filters } = preview.parsed;
-    const res = await fetch("/api/channels", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    setError(null);
+    try {
+      const channel = await api.createChannel({
         name,
         number: existingCount + 1,
         filters,
         shuffleMode: "random",
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      onCreated(data.channel);
+      });
+      onCreated(channel);
       setInput("");
       setPreview(null);
+    } catch (err) {
+      setError(api.errorMessage(err));
     }
     setLoading(false);
   }
 
   function handleBlankCreate() {
-    fetch("/api/channels", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: `Channel ${existingCount + 1}`,
-        number: existingCount + 1,
-        filters: {},
-        shuffleMode: "random",
-      }),
+    setError(null);
+    api.createChannel({
+      name: `Channel ${existingCount + 1}`,
+      number: existingCount + 1,
+      filters: {},
+      shuffleMode: "random",
     })
-      .then((r) => r.json())
-      .then((data) => onCreated(data.channel))
-      .catch(() => {});
+      .then(onCreated)
+      .catch((err) => setError(api.errorMessage(err)));
   }
 
   const filtersText = preview ? formatParsedFilters(preview.parsed.filters) : "";
@@ -461,7 +455,7 @@ function QuickCreate({ onCreated, existingCount }: {
       <div style={{ display: "flex", gap: 6 }}>
         <input
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => { setInput(e.target.value); setError(null); }}
           onKeyDown={(e) => { if (e.key === "Enter" && preview) handleCreate(); }}
           placeholder="horror no anime movies..."
           style={{ ...inputStyle, flex: 1, fontSize: 12, padding: "8px 10px" }}
@@ -486,6 +480,20 @@ function QuickCreate({ onCreated, existingCount }: {
           {filtersText && <span> · {filtersText}</span>}
         </div>
       )}
+      <ErrorNote message={error} />
+    </div>
+  );
+}
+
+// Plain-text server message for a failed request, in the existing theme.
+function ErrorNote({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <div role="alert" style={{
+      marginTop: 8, marginBottom: 8, padding: "8px 12px", fontSize: 12, fontWeight: 700,
+      color: c.danger, background: c.surface, border: `3px solid ${c.danger}`,
+    }}>
+      {message}
     </div>
   );
 }
@@ -503,10 +511,11 @@ function formatParsedFilters(f: ChannelFilter): string {
 
 // ── Channel Detail ──────────────────────────────────────────────
 
-function ChannelDetail({ channel, onEdit, onDelete }: {
+function ChannelDetail({ channel, onEdit, onDelete, error }: {
   channel: Channel;
   onEdit: () => void;
   onDelete: () => void;
+  error: string | null;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -537,6 +546,7 @@ function ChannelDetail({ channel, onEdit, onDelete }: {
           )}
         </div>
       </div>
+      <ErrorNote message={error} />
 
       <Section title="Now Playing">
         <NowPlaying channelId={channel.id} />
@@ -570,10 +580,11 @@ function ChannelDetail({ channel, onEdit, onDelete }: {
 
 // ── Channel Editor ──────────────────────────────────────────────
 
-function ChannelEditor({ channel, onSave, onCancel }: {
+function ChannelEditor({ channel, onSave, onCancel, error }: {
   channel: Channel;
   onSave: (ch: Channel) => void;
   onCancel: () => void;
+  error: string | null;
 }) {
   const [draft, setDraft] = useState<Channel>(() => withChannelDefaults(channel));
   const update = (patch: Partial<Channel>) => setDraft((d) => ({ ...d, ...patch }));
@@ -601,6 +612,7 @@ function ChannelEditor({ channel, onSave, onCancel }: {
             </button>
           </div>
         </div>
+        <ErrorNote message={error} />
 
         <Section title="General">
           <Field label="Name">
@@ -750,14 +762,8 @@ function FilterEditor({ filters, onChange }: {
   const [availableGenres, setAvailableGenres] = useState<string[]>([]);
 
   useEffect(() => {
-    fetch("/api/jellyfin/libraries")
-      .then((r) => r.json())
-      .then((data) => setLibraries(data.libraries || []))
-      .catch(() => {});
-    fetch("/api/jellyfin/genres")
-      .then((r) => r.json())
-      .then((data) => setAvailableGenres(data.genres || []))
-      .catch(() => {});
+    api.listLibraries().then(setLibraries).catch(() => {});
+    api.listGenres().then(setAvailableGenres).catch(() => {});
   }, []);
 
   function updateFilter<K extends keyof ChannelFilter>(key: K, value: ChannelFilter[K]) {

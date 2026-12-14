@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Branch protection requires this job by name: keep it as `check`.
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -20,9 +21,72 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 22 # matches the Dockerfile base image
+          node-version-file: .nvmrc # 22, matches the Dockerfile base image
           cache: npm
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Biome lint ratchet. Main has existing findings, so a plain `biome lint`
+  # would always fail. On a pull request this counts the diagnostics per file
+  # on the branch and on the base branch (with this branch's Biome and
+  # biome.json), and fails only when a file gets worse. On a push to main it
+  # only reports the counts.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Count findings on this branch
+        run: node scripts/ci/lint-ratchet.mjs count "$RUNNER_TEMP/head-lint.json"
+      - name: Count findings on the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "origin/$BASE_REF"
+          cp biome.json "$RUNNER_TEMP/base/biome.json"
+          node scripts/ci/lint-ratchet.mjs count "$RUNNER_TEMP/base-lint.json" "$RUNNER_TEMP/base"
+      - name: Lint (no file gets worse)
+        if: github.event_name == 'pull_request'
+        run: node scripts/ci/lint-ratchet.mjs compare "$RUNNER_TEMP/base-lint.json" "$RUNNER_TEMP/head-lint.json"
+
+  # Production dependencies only; fails on high or critical advisories.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+      - run: npm audit --omit=dev --audit-level=high
+
+  # Secret scan over the whole git history.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GITLEAKS_VERSION: 8.28.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "$base/$tarball"
+          curl -sSfL "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt" | grep " $tarball\$" | sha256sum --check
+          tar -xzf "$tarball" gitleaks
+      - name: Scan history
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .'

@@ -2,6 +2,7 @@ import type { Channel, ScheduleSlot, JellyfinItem } from "../shared/types.js";
 import { generateSlots, findCurrentSlot } from "../shared/schedule-core.js";
 import { fetchItemsForFilter } from "./jellyfin-client.js";
 import db, { rowToChannel, type ChannelRow } from "./db.js";
+import { getEnv } from "./env.js";
 
 // In-memory schedule cache: channelId -> { slots, generatedAt }
 const scheduleCache = new Map<string, { slots: ScheduleSlot[]; generatedAt: number }>();
@@ -10,7 +11,7 @@ const CACHE_TTL_MS = 60 * 60 * 1000; // Regenerate every hour
 
 // IANA zone — controls where day boundaries fall (e.g. for future prime-time
 // blocks or daily reshuffles). Override via SCHEDULE_TZ env var.
-const SCHEDULE_TZ = process.env.SCHEDULE_TZ || "America/Los_Angeles";
+const { SCHEDULE_TZ } = getEnv();
 
 export async function getSchedule(channel: Channel): Promise<ScheduleSlot[]> {
   const cached = scheduleCache.get(channel.id);
@@ -65,7 +66,7 @@ export async function getCurrentSlot(channel: Channel): Promise<{ slot: Schedule
 }
 
 function buildImageUrl(item: JellyfinItem): string | undefined {
-  const jellyfinUrl = process.env.JELLYFIN_URL;
+  const jellyfinUrl = getEnv().JELLYFIN_URL;
   if (!jellyfinUrl) return undefined;
 
   if (item.ImageTags?.Primary) {
