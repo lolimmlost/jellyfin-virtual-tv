@@ -6,6 +6,15 @@
 - Database migrations are versioned and tracked in `PRAGMA user_version` (`src/server/migrations.ts`); the server refuses to start on a database newer than the build, and only snapshots before a version that changes the schema (#21).
 - Server logs are structured (pino): JSON lines in production, readable in dev, `LOG_LEVEL` sets the level, every response gets an `X-Request-Id`, and API keys are scrubbed from every log line (#19).
 - **Changed (API error bodies change shape):** every `/api` error is now `{ code, message, details? }` instead of `{ error }`, raw error messages are never returned (Jellyfin failures are a 502 `upstream`, unknown errors a 500 `internal`), and the UI shows the server's message when a create, save or delete fails, such as "Channel number 5 is already taken" (#20).
+- Channel setting defaults live in one place, `src/shared/channel-defaults.ts`; the server and the channel editor both use it, and the editor now saves its whole draft (#12).
+- **Graceful shutdown** on SIGTERM/SIGINT: stops every ffmpeg (live `/stream` and HLS), removes the HLS temp folders, checkpoints and closes SQLite, then exits 0 within 8s, before Docker's SIGKILL (#24).
+- `/health` now checks the database and pending migrations and answers 503 when degraded (still no Jellyfin call); new `GET /api/server-info` reports version, API version and features (#22).
+- Cap concurrent ffmpeg streams with `MAX_CONCURRENT_STREAMS` (default 0, unlimited; over the cap a new stream gets 503 `stream_limit` with `Retry-After: 30`) and rate-limit `/api` to 300 requests a minute per IP, 30 for channel previews, with a 429 `rate_limited` (#25).
+- Error tracking with Sentry on the server and in the web UI (#26). Off unless `SENTRY_DSN` is set; the Jellyfin API key is scrubbed from events and breadcrumbs.
+- `App.tsx` is split into `ChannelList`, `ChannelDetail`, `ChannelEditor`, `FilterEditor` and `FormParts` under `src/client/components/`, with the pure helpers moved to `src/client/format.ts`; no behaviour or visual change (#28).
+
+### Added
+- **Daily database snapshot** on the data volume: one `virtual-tv-YYYY-MM-DD.db` a day in `BACKUP_DIR` (default `backups/` next to the database), keeping the newest `BACKUP_KEEP` (default 14, `0` turns it off). Restore steps are in the README (#29).
 
 ### Development
 - CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).
@@ -17,6 +26,14 @@
 
 ### Fixed
 - Viewer disconnects no longer count as stream failures in `/health/detailed` (`streams.totalFailures`). (#23)
+
+### Changed
+- `/iptv/stream` and the HLS stream now build their ffmpeg command in one place, `src/server/ffmpeg-args.ts`, with tests that pin every argument. The command itself is unchanged. (#13)
+- The Docker image now runs as the `node` user instead of root; on start it gives root-owned files in `/app/data` to `node` once, so existing volumes keep working (#27).
+
+### Documentation
+- How audio setting changes take effect (stop and re-tune; no tuner or guide
+  refresh), in the channel editor and README → Troubleshooting.
 
 ## 1.1.1 — 2026-12-14
 

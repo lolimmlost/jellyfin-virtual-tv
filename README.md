@@ -157,7 +157,7 @@ The right-hand pane shows a live 48-hour schedule preview that rebuilds (with a 
 - **Shuffle Mode** — Random (different order daily) or Sequential (plays in series order)
 - **Stream Mode** — Transcode (normalizes to H.264+AAC for mixed-codec libraries) or Passthrough (original codecs)
 - **Audio Language** — Preferred audio track language per channel (e.g., Japanese for anime channels)
-- **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply the next time a client tunes in
+- **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply on the next tune-in — see *Audio settings change doesn't take effect* below
 
 After creating channels, run **Refresh Channels** then **Refresh Guide** in Jellyfin to see them in Live TV.
 
@@ -222,8 +222,9 @@ the API only through `apiFetch` in `src/client/api.ts`, which throws an
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /health` | `{status, version, builtAt}` — used by Docker HEALTHCHECK and bug reports |
+| `GET /health` | `{status, version, builtAt, db, migrations: {current, latest, pending}}`. `status` is `ok`, or `degraded` with HTTP 503 when the database check fails or migrations are pending. Used by the Docker HEALTHCHECK; never calls Jellyfin |
 | `GET /health/detailed` | Channel counts, schedule cache age, stream stats, Jellyfin reachability |
+| `GET /api/server-info` | `{version, builtAt, apiVersion, features: {audioNormalize, audioGain, hls}}` — for clients to check what this server supports |
 | `GET /iptv/debug/ffmpeg` | FFmpeg version and codec capabilities (debug) |
 
 ### IPTV
@@ -260,6 +261,14 @@ the API only through `apiFetch` in `src/client/api.ts`, which throws an
 | `GET /api/jellyfin/tags` | List all tags |
 | `GET /api/jellyfin/items` | Query items |
 
+### Limits
+
+The app is LAN-only, so Cloudflare's edge rate limiting doesn't apply. These in-app limits are the backstop.
+
+- **Concurrent streams:** each `/iptv/stream` connection and each HLS channel session runs its own ffmpeg (libx264). `MAX_CONCURRENT_STREAMS` caps how many run at once (default `0`, unlimited). An HLS session holds one slot per channel however many clients watch it, until it goes idle. When the cap is reached, a new stream gets `503` with `Retry-After: 30` and `{"code":"stream_limit", ...}`.
+- **`/api` rate limit:** 300 requests per minute per client IP, and 30 per minute for `POST /api/channels/preview` (each preview asks Jellyfin for up to `CHANNEL_ITEM_LIMIT` items). Over the limit, the response is `429` with `{"code":"rate_limited", ...}` and the standard `RateLimit` / `RateLimit-Policy` / `Retry-After` headers. `/iptv` (players poll segments constantly) and `/health` aren't rate-limited.
+- Behind a reverse proxy, every client may share the proxy's IP for the `/api` limit, because the app doesn't trust `X-Forwarded-For`.
+
 ## Environment Variables
 
 ### Runtime
@@ -273,6 +282,9 @@ the API only through `apiFetch` in `src/client/api.ts`, which throws an
 | `CHANNEL_ITEM_LIMIT` | No | `5000` | Max items per channel pool (random shuffle draws from this pool) |
 | `DB_PATH` | No | `./data/virtual-tv.db` | SQLite database path. The Docker image volumes `/app/data` so channels persist across redeploys |
 | `SCHEDULE_TZ` | No | `America/Los_Angeles` | IANA timezone that controls schedule day boundaries |
+| `MAX_CONCURRENT_STREAMS` | No | `0` (unlimited) | Most ffmpeg streams (`/iptv/stream` connections plus HLS channel sessions) that may run at once. Must be a whole number; anything else stops the server at startup. See [Limits](#limits) |
+| `BACKUP_DIR` | No | `<DB_PATH folder>/backups` | Where the daily database snapshot is written (`virtual-tv-YYYY-MM-DD.db`, UTC date) |
+| `BACKUP_KEEP` | No | `14` | How many daily snapshots to keep, oldest deleted first. `0` turns snapshots off |
 | `CORS_ORIGIN` | No | *(none)* | Comma-separated origins allowed to call the API and streams from a browser on another origin (e.g. a dashboard). Unset means same-origin only. Jellyfin and IPTV players don't need it. `*` allows every origin |
 | `NODE_ENV` | No | — | Set to `production` for static file serving. Also switches logs to one JSON object per line; anything else gives readable, colored logs (needs the `pino-pretty` dev dependency) |
 | `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. `debug` adds HLS playlist and segment requests. An unknown value logs a warning and falls back to `info` |
@@ -390,6 +402,16 @@ Seen with Jellyfin server 12.4 + iOS app 1.8.0: playback starts, then the app dr
 - For anime, use "Animation" — Jellyfin has no "Anime" genre.
 - Multiple genres use OR logic (matches any), not AND.
 
+### Audio settings change doesn't take effect
+
+Loudness normalization, audio gain and audio language are read once, when a client tunes in, and kept for that whole connection — a stream that's already playing won't change. After saving:
+
+1. Stop playback, then start the channel again (or switch to another channel and back).
+2. You don't need to refresh the tuner or the guide in Jellyfin — settings aren't part of the M3U or EPG.
+3. If the M3U tuner in Jellyfin has **Allow stream sharing** on and someone else is still watching the channel, your re-tune joins their running stream and keeps the old settings until everyone leaves the channel.
+
+With normalization on, expect about 3 extra seconds before the picture starts.
+
 ### Video freezes at episode boundaries
 
 Set the channel's stream mode to **Transcode** (the default). Passthrough (`copy`) mode requires all files in the channel to have identical codecs, resolution, and audio format. Mixed-codec libraries need transcoding for seamless playback.
@@ -443,6 +465,21 @@ db.transaction(() => {
   for (const c of ["audio_gain_db", "audio_normalize"]) db.exec(`ALTER TABLE channels DROP COLUMN ${c}`);
 })();'
 ```
+
+### Restoring a daily snapshot
+
+The server also writes one snapshot a day into `BACKUP_DIR` (by default `backups/` next to the database, so `/app/data/backups` in the container): `virtual-tv-YYYY-MM-DD.db`, named by the UTC date. It writes one at startup unless today's already exists, then checks again every 24 hours, and keeps the newest `BACKUP_KEEP` (14 by default). Look for `[backup] wrote ...` in the logs. These snapshots stay on the same volume as the database, so they cover a bad edit or delete, not a lost disk.
+
+To restore one, use the same steps as above with the snapshot in place of the pre-migration file: stop the container, then
+
+```bash
+cd /path/to/data   # the volume mounted at /app/data
+mv virtual-tv.db virtual-tv.db.broken
+cp backups/virtual-tv-<YYYY-MM-DD>.db virtual-tv.db
+rm -f virtual-tv.db-wal virtual-tv.db-shm
+```
+
+Start the container again. Restoring discards channel edits made since that snapshot. A snapshot from an older build is fine: missing columns are added on start, after the usual pre-migration backup.
 
 ## Contributing
 

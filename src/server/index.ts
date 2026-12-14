@@ -1,11 +1,16 @@
 import "./check-env.js"; // must stay first: validates env before db.ts opens the database
+// Must stay second: starts Sentry (only when SENTRY_DSN is set).
+import { addSentryErrorHandler, sentryServerInfo } from "./instrument.js";
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readFileSync } from "fs";
 import { corsMiddleware } from "./cors.js";
-import "./db.js"; // Initialize database on startup
+import db from "./db.js"; // Initializes and migrates the database on startup
 import { getEnv } from "./env.js";
+import { pendingMigrations } from "./migrations.js";
+import { buildHealth, buildServerInfo } from "./health.js";
+import { scheduleBackups } from "./backup.js";
 import { jellyfinRouter } from "./routes/jellyfin.js";
 import { iptvRouter } from "./routes/iptv.js";
 import { channelRouter } from "./routes/channels.js";
@@ -13,6 +18,10 @@ import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.j
 import { getStreamStats } from "./runtime-stats.js";
 import { logger, requestLogger } from "./logger.js";
 import { errorMiddleware, notFound } from "./errors.js";
+import { shutdown, isShuttingDown } from "./shutdown.js";
+import { createApiRateLimiter, createPreviewRateLimiter } from "./limits.js";
+
+const shutdownLog = logger.child({ component: "shutdown" });
 
 const healthLog = logger.child({ component: "health" });
 
@@ -54,9 +63,17 @@ app.use(requestLogger());
 app.use(corsMiddleware([...(CORS_ORIGIN ?? [])]));
 app.use(express.json());
 
-// Health check (simple — used by Docker HEALTHCHECK)
+// Health check — used by Docker HEALTHCHECK. Database and schema only, never
+// Jellyfin: Jellyfin being down must not restart this container. 503 when degraded.
 app.get("/health", (_req, res) => {
-  res.json({ status: "ok", ...versionInfo });
+  const health = buildHealth({
+    ...versionInfo,
+    dbCheck: () => {
+      db.prepare("SELECT 1").get();
+    },
+    migrations: () => pendingMigrations(db),
+  });
+  res.status(health.status === "ok" ? 200 : 503).json(health);
 });
 
 // Detailed health — used by auto-polish runner and diagnostics
@@ -108,7 +125,14 @@ app.get("/health/detailed", async (_req, res) => {
   });
 });
 
-// API routes
+// API routes, rate-limited per IP (not /iptv or /health; see limits.ts).
+// server-info: version, apiVersion and features (#22), plus the browser
+// Sentry DSN when one is configured (#26).
+app.get("/api/server-info", (_req, res) => {
+  res.json({ ...buildServerInfo(versionInfo), ...sentryServerInfo() });
+});
+app.post("/api/channels/preview", createPreviewRateLimiter());
+app.use("/api", createApiRateLimiter());
 app.use("/api/jellyfin", jellyfinRouter);
 app.use("/api/channels", channelRouter);
 // Unknown /api paths get a 404 envelope instead of falling through to the SPA.
@@ -119,15 +143,43 @@ app.use("/iptv", iptvRouter);
 
 // Serve React frontend in production
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Vite builds hidden source maps for Sentry (#33). Keep them off the web.
+app.use((req, res, next) => (req.path.endsWith(".map") ? res.status(404).end() : next()));
 app.use(express.static(path.join(__dirname, "../client")));
 app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "../client/index.html"));
 });
 
+// Daily snapshot on the data volume (BACKUP_DIR, BACKUP_KEEP). A failed
+// snapshot only logs.
+const { BACKUP_DIR, BACKUP_KEEP } = getEnv();
+scheduleBackups(db, { dir: BACKUP_DIR, keep: BACKUP_KEEP });
+
+// Reports 5xx route errors to Sentry (4xx AppErrors are skipped), then passes
+// them on. Must come after every route and before errorMiddleware.
+addSentryErrorHandler(app);
+
 // Central error handler: must come after every router. Turns AppError into
 // { code, message, details } and anything else into a generic 500.
 app.use(errorMiddleware);
 
-app.listen(PORT, "0.0.0.0", () => {
+const server = app.listen(PORT, "0.0.0.0", () => {
   logger.info({ port: PORT }, "Virtual TV server running");
 });
+
+// Graceful shutdown. Docker sends SIGTERM on every redeploy and SIGKILL 10s
+// later; Ctrl+C in dev sends SIGINT. Stop taking new connections, run the
+// shutdown hooks (ffmpeg, HLS temp folders, SQLite) within their 8s deadline,
+// then exit. server.close() isn't awaited: an open /stream response only ends
+// once the hooks have stopped its ffmpeg.
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    if (isShuttingDown()) {
+      shutdownLog.info(`${signal} received again, already shutting down`);
+      return;
+    }
+    shutdownLog.info(`${signal} received, stopping (pid ${process.pid})`);
+    server.close();
+    shutdown(signal).then(() => process.exit(0));
+  });
+}
