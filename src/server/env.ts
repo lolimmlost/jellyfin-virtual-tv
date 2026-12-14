@@ -13,7 +13,7 @@ import { z } from "zod";
 //   come from Coolify itself (see CONTEXT.md), so crashing there would take
 //   the app down for a value it can live without.
 // - Anything else that is set but invalid (PORT, SCHEDULE_TZ,
-//   CHANNEL_ITEM_LIMIT, MAX_CONCURRENT_STREAMS, JELLYFIN_URL) throws an EnvError that lists every bad
+//   CHANNEL_ITEM_LIMIT, MAX_CONCURRENT_STREAMS, BACKUP_KEEP, JELLYFIN_URL) throws an EnvError that lists every bad
 //   variable, and the server exits 1 at startup (see check-env.ts).
 
 export interface Env {
@@ -34,6 +34,10 @@ export interface Env {
   /** Sentry project DSN. Unset means error tracking is off (see instrument.ts). */
   readonly SENTRY_DSN?: string;
   readonly NODE_ENV?: string;
+  /** Where the daily snapshots go. Defaults to `backups/` next to DB_PATH. */
+  readonly BACKUP_DIR: string;
+  /** How many daily snapshots to keep. 0 turns backups off. */
+  readonly BACKUP_KEEP: number;
 }
 
 export type EnvSource = Record<string, string | undefined>;
@@ -57,6 +61,7 @@ export const DEFAULTS = {
   CHANNEL_ITEM_LIMIT: 5000,
   // Unlimited until the owner picks a value, so behaviour doesn't change (#25).
   MAX_CONCURRENT_STREAMS: 0,
+  BACKUP_KEEP: 14,
 } as const;
 
 function isTimeZone(value: string): boolean {
@@ -90,6 +95,7 @@ const schemas = {
   SCHEDULE_TZ: z.string().refine(isTimeZone, "must be an IANA time zone, e.g. America/Los_Angeles"),
   CHANNEL_ITEM_LIMIT: wholeNumber(1, Number.MAX_SAFE_INTEGER),
   MAX_CONCURRENT_STREAMS: wholeNumber(0, Number.MAX_SAFE_INTEGER),
+  BACKUP_KEEP: wholeNumber(0, Number.MAX_SAFE_INTEGER),
   // Same check as before the schema: scheme://host at the start.
   BASE_URL: z.string().regex(/^https?:\/\/[^\s/]+/i),
   SENTRY_DSN: z.string().trim().refine(isHttpUrl, "must be a Sentry DSN URL, e.g. https://key@o0.ingest.sentry.io/0"),
@@ -141,6 +147,8 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
   const MAX_CONCURRENT_STREAMS =
     parse("MAX_CONCURRENT_STREAMS", schemas.MAX_CONCURRENT_STREAMS) ?? DEFAULTS.MAX_CONCURRENT_STREAMS;
   const SENTRY_DSN = parse("SENTRY_DSN", schemas.SENTRY_DSN);
+  const BACKUP_KEEP = parse("BACKUP_KEEP", schemas.BACKUP_KEEP) ?? DEFAULTS.BACKUP_KEEP;
+  const DB_PATH = read("DB_PATH") ?? DEFAULTS.DB_PATH;
 
   // Same parsing as parseCorsOrigins in cors.ts: split, trim, drop empties.
   const corsRaw = read("CORS_ORIGIN");
@@ -153,7 +161,7 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
     JELLYFIN_API_KEY,
     BASE_URL,
     PORT,
-    DB_PATH: read("DB_PATH") ?? DEFAULTS.DB_PATH,
+    DB_PATH,
     CORS_ORIGIN: CORS_ORIGIN && Object.freeze(CORS_ORIGIN),
     SCHEDULE_TZ,
     CHANNEL_ITEM_LIMIT,
@@ -161,6 +169,8 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
     SOURCE_COMMIT: read("SOURCE_COMMIT"),
     SENTRY_DSN,
     NODE_ENV: read("NODE_ENV"),
+    BACKUP_DIR: read("BACKUP_DIR") ?? path.join(path.dirname(DB_PATH), "backups"),
+    BACKUP_KEEP,
   };
   return { env: Object.freeze(env), warnings };
 }
