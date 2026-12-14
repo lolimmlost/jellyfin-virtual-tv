@@ -13,6 +13,9 @@
 - Unused `fast-xml-parser` dependency (the XMLTV guide is built by hand), which
   clears its two moderate `npm audit` advisories. (#16)
 
+### Fixed
+- Viewer disconnects no longer count as stream failures in `/health/detailed` (`streams.totalFailures`). (#23)
+
 ## 1.1.1 — 2026-12-14
 
 ### Security
