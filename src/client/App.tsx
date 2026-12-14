@@ -714,7 +714,11 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
               </button>
             </div>
             <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
-              Applied after normalization. Takes effect when a client next tunes in.
+              Applied after normalization.
+            </span>
+            <span style={{ fontSize: 11, color: c.textDim, marginTop: 10, display: "block", fontWeight: 700 }}>
+              Audio changes apply on the next tune-in: after saving, stop playback and start the channel again.
+              No tuner or guide refresh needed. Streams already playing keep their old settings.
             </span>
           </Field>
         </Section>
