@@ -392,9 +392,11 @@ The fix re-encodes audio uniformly to AAC LC stereo at every batch boundary. If 
 
 ### Rolling back a database migration
 
-Schema changes only ever add columns with defaults, so an older build runs fine against a newer database — rolling back the app does not require rolling back the database.
+Schema changes are numbered migrations in `src/server/migrations.ts`, and the database records which one it is on in SQLite's `PRAGMA user_version` (version 1 is the 1.1.0 schema). On start the server runs any newer ones in order, in one transaction, before it serves. If the database is newer than the build (its `user_version` is higher than the build knows), the server refuses to start instead of guessing. To check the version of a stopped database: `sqlite3 virtual-tv.db 'PRAGMA user_version'`.
 
-Before adding columns to a database that already holds channels, the server writes a snapshot next to it: `virtual-tv.db.pre-migration-<timestamp>.bak` (look for `[db] backed up to ...` in the logs). To restore it, stop the container, then replace the database with the snapshot and delete the WAL side files:
+Schema changes only ever add columns with defaults, so an older build runs fine against a newer database — rolling back the app does not require rolling back the database. Rolling back to 1.1.0 or 1.0.0 still works: those builds ignore `user_version`. Rolling forward again from one of them is also fine, since the next start only adds what is missing.
+
+Before a migration changes the schema of a database that already holds channels, the server writes a snapshot next to it: `virtual-tv.db.pre-migration-<timestamp>.bak` (look for `[db] backed up to ...` in the logs). To restore it, stop the container, then replace the database with the snapshot and delete the WAL side files:
 
 ```bash
 cd /path/to/data   # the volume mounted at /app/data
