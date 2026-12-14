@@ -12,6 +12,7 @@ import { channelRouter } from "./routes/channels.js";
 import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.js";
 import { getStreamStats } from "./runtime-stats.js";
 import { logger, requestLogger } from "./logger.js";
+import { errorMiddleware, notFound } from "./errors.js";
 
 const healthLog = logger.child({ component: "health" });
 
@@ -110,6 +111,8 @@ app.get("/health/detailed", async (_req, res) => {
 // API routes
 app.use("/api/jellyfin", jellyfinRouter);
 app.use("/api/channels", channelRouter);
+// Unknown /api paths get a 404 envelope instead of falling through to the SPA.
+app.use("/api", (_req, _res, next) => next(notFound("API route not found")));
 
 // IPTV endpoints (M3U + XMLTV + streams)
 app.use("/iptv", iptvRouter);
@@ -120,6 +123,10 @@ app.use(express.static(path.join(__dirname, "../client")));
 app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "../client/index.html"));
 });
+
+// Central error handler: must come after every router. Turns AppError into
+// { code, message, details } and anything else into a generic 500.
+app.use(errorMiddleware);
 
 app.listen(PORT, "0.0.0.0", () => {
   logger.info({ port: PORT }, "Virtual TV server running");

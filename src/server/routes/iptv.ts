@@ -441,7 +441,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
 }
 
 // Debug endpoint — check ffmpeg capabilities
-iptvRouter.get("/debug/ffmpeg", (_req, res) => {
+iptvRouter.get("/debug/ffmpeg", (_req, res, next) => {
   try {
     const version = execSync("ffmpeg -version 2>&1").toString().split("\n")[0];
     const decoders = execSync("ffmpeg -decoders 2>/dev/null").toString();
@@ -451,7 +451,7 @@ iptvRouter.get("/debug/ffmpeg", (_req, res) => {
     const h264Enc = encoders.split("\n").filter(l => /libx264/i.test(l));
     res.json({ version, hevcDecoders: hevcDec, h264Decoders: h264Dec, h264Encoders: h264Enc });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    next(err); // errorMiddleware logs it and returns the generic 500
   }
 });
 
@@ -546,7 +546,7 @@ iptvRouter.get("/schedule/:channelId", async (req, res) => {
 // Live preview for the channel editor — runs generateSchedule against an
 // in-progress (unsaved) channel shape. Bypasses the schedule cache so previews
 // don't displace real channels' cached schedules.
-iptvRouter.post("/schedule/preview", async (req, res) => {
+iptvRouter.post("/schedule/preview", async (req, res, next) => {
   const ch = req.body?.channel as Channel | undefined;
   if (!ch || typeof ch !== "object" || !ch.filters) {
     res.status(400).json({ error: "channel with filters required" });
@@ -569,7 +569,7 @@ iptvRouter.post("/schedule/preview", async (req, res) => {
     const slots = await generateSchedule(previewChannel);
     res.json({ slots });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    next(err); // errorMiddleware logs it and returns the generic 500
   }
 });
 
