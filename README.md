@@ -157,7 +157,7 @@ The right-hand pane shows a live 48-hour schedule preview that rebuilds (with a 
 - **Shuffle Mode** — Random (different order daily) or Sequential (plays in series order)
 - **Stream Mode** — Transcode (normalizes to H.264+AAC for mixed-codec libraries) or Passthrough (original codecs)
 - **Audio Language** — Preferred audio track language per channel (e.g., Japanese for anime channels)
-- **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply the next time a client tunes in
+- **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply on the next tune-in — see *Audio settings change doesn't take effect* below
 
 After creating channels, run **Refresh Channels** then **Refresh Guide** in Jellyfin to see them in Live TV.
 
@@ -389,6 +389,16 @@ Seen with Jellyfin server 12.4 + iOS app 1.8.0: playback starts, then the app dr
 - Use the items endpoint to test: `GET /api/jellyfin/items?genres=YourGenre&libraryId=yourLibId`
 - For anime, use "Animation" — Jellyfin has no "Anime" genre.
 - Multiple genres use OR logic (matches any), not AND.
+
+### Audio settings change doesn't take effect
+
+Loudness normalization, audio gain and audio language are read once, when a client tunes in, and kept for that whole connection — a stream that's already playing won't change. After saving:
+
+1. Stop playback, then start the channel again (or switch to another channel and back).
+2. You don't need to refresh the tuner or the guide in Jellyfin — settings aren't part of the M3U or EPG.
+3. If the M3U tuner in Jellyfin has **Allow stream sharing** on and someone else is still watching the channel, your re-tune joins their running stream and keeps the old settings until everyone leaves the channel.
+
+With normalization on, expect about 3 extra seconds before the picture starts.
 
 ### Video freezes at episode boundaries
 

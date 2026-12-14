@@ -23,6 +23,10 @@
 ### Changed
 - `/iptv/stream` and the HLS stream now build their ffmpeg command in one place, `src/server/ffmpeg-args.ts`, with tests that pin every argument. The command itself is unchanged. (#13)
 
+### Documentation
+- How audio setting changes take effect (stop and re-tune; no tuner or guide
+  refresh), in the channel editor and README → Troubleshooting.
+
 ## 1.1.1 — 2026-12-14
 
 ### Security
