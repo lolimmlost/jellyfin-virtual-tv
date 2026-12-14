@@ -19,6 +19,9 @@
 ### Fixed
 - Viewer disconnects no longer count as stream failures in `/health/detailed` (`streams.totalFailures`). (#23)
 
+### Changed
+- `/iptv/stream` and the HLS stream now build their ffmpeg command in one place, `src/server/ffmpeg-args.ts`, with tests that pin every argument. The command itself is unchanged. (#13)
+
 ## 1.1.1 — 2026-12-14
 
 ### Security

@@ -9,7 +9,8 @@ import { getAudioStreamIndex } from "../jellyfin-client.js";
 import { trackStreamStart, trackStreamEnd, trackError } from "../runtime-stats.js";
 import type { Channel, ScheduleSlot } from "../../shared/types.js";
 import { withChannelDefaults } from "../../shared/channel-defaults.js";
-import { buildAudioFilter, redactSecrets } from "../ffmpeg-filters.js";
+import { redactSecrets } from "../ffmpeg-filters.js";
+import { buildFfmpegArgs } from "../ffmpeg-args.js";
 import { getEnv } from "../env.js";
 import { logger, requestLog } from "../logger.js";
 
@@ -76,37 +77,6 @@ function stopFfmpeg(proc: ChildProcess) {
   const timer = setTimeout(() => proc.kill("SIGKILL"), FFMPEG_KILL_GRACE_MS);
   timer.unref();
   proc.once("exit", () => clearTimeout(timer));
-}
-
-// Re-encode every concat boundary to libx264/aac with fixed parameters.
-// Without this, -c copy passes through whatever SPS/PPS/profile/resolution
-// each Jellyfin transcode produced, and consecutive episodes can have
-// mismatched headers — decoder stalls video while audio keeps playing.
-const TRANSCODE_VIDEO_ARGS = [
-  "-c:v", "libx264",
-  "-preset", "veryfast",
-  "-tune", "zerolatency",
-  "-profile:v", "high",
-  "-level", "4.1",
-  "-pix_fmt", "yuv420p",
-  "-g", "60",
-  "-keyint_min", "60",
-  "-sc_threshold", "0",
-  "-b:v", "6000k",
-  "-maxrate", "8000k",
-  "-bufsize", "12000k",
-];
-const TRANSCODE_AUDIO_ARGS = [
-  "-c:a", "aac",
-  "-b:a", "192k",
-  "-ar", "48000",
-  "-ac", "2",
-];
-
-// Optional -af chain (loudnorm, gain) ahead of the fixed AAC encode.
-function audioArgs(channel: Channel): string[] {
-  const af = buildAudioFilter(channel);
-  return af ? ["-af", af, ...TRANSCODE_AUDIO_ARGS] : TRANSCODE_AUDIO_ARGS;
 }
 
 // Periodic cleanup of idle HLS sessions
@@ -348,27 +318,13 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
       const progress = createProgressParser();
 
       const exitCode = await new Promise<number | null>((resolve) => {
-        const ffmpegArgs = [
-          "-fflags", "+igndts+genpts+discardcorrupt",
-          "-f", "concat",
-          "-safe", "0",
-          "-protocol_whitelist", "file,http,https,tcp,tls",
-          "-probesize", "1048576",
-          "-analyzeduration", "2000000",
-          "-i", concatFile,
-          "-map", "0:v:0",
-          "-map", "0:a:0",
-          ...TRANSCODE_VIDEO_ARGS,
-          ...audioArgs(channel),
-          "-t", String(batchDurationSec),
-          "-output_ts_offset", String(ptsOffset),
-          "-f", "hls",
-          "-hls_time", String(HLS_SEGMENT_TIME),
-          "-hls_list_size", String(HLS_LIST_SIZE),
-          "-hls_flags", "append_list+omit_endlist+program_date_time",
-          "-hls_segment_filename", segmentPattern,
-          m3u8Path,
-        ];
+        const ffmpegArgs = buildFfmpegArgs({
+          concatFile,
+          channel,
+          capSeconds: batchDurationSec,
+          ptsOffset,
+          output: { kind: "hls", m3u8Path, segmentPattern, segmentTime: HLS_SEGMENT_TIME, listSize: HLS_LIST_SIZE },
+        });
 
         const ffmpeg = spawn("ffmpeg", ffmpegArgs, {
           stdio: ["ignore", "pipe", "pipe"],
@@ -741,25 +697,13 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
 
       // Stream this batch via ffmpeg concat — gapless transitions between episodes
       const exitCode = await new Promise<number | null>((resolve) => {
-        const ffmpegArgs = [
-          "-fflags", "+igndts+genpts+discardcorrupt",
-          "-f", "concat",
-          "-safe", "0",
-          "-protocol_whitelist", "file,http,https,tcp,tls",
-          "-probesize", "1048576",
-          "-analyzeduration", "2000000",
-          "-i", concatFile,
-          "-map", "0:v:0",
-          "-map", "0:a:0",
-          ...TRANSCODE_VIDEO_ARGS,
-          ...audioArgs(channel),
-          "-t", String(batchDurationSec),
-          "-output_ts_offset", String(ptsOffset),
-          "-f", "mpegts",
-          "-mpegts_flags", "resend_headers",
-          "-flush_packets", "1",
-          "pipe:1",
-        ];
+        const ffmpegArgs = buildFfmpegArgs({
+          concatFile,
+          channel,
+          capSeconds: batchDurationSec,
+          ptsOffset,
+          output: { kind: "mpegts" },
+        });
 
         const ffmpeg = spawn("ffmpeg", ffmpegArgs, {
           stdio: ["ignore", "pipe", "pipe"],
