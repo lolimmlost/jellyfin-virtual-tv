@@ -249,8 +249,11 @@ CI runs typecheck, tests and the production build on every pull request.
 | `DB_PATH` | No | `./data/virtual-tv.db` | SQLite database path. The Docker image volumes `/app/data` so channels persist across redeploys |
 | `SCHEDULE_TZ` | No | `America/Los_Angeles` | IANA timezone that controls schedule day boundaries |
 | `CORS_ORIGIN` | No | *(none)* | Comma-separated origins allowed to call the API and streams from a browser on another origin (e.g. a dashboard). Unset means same-origin only. Jellyfin and IPTV players don't need it. `*` allows every origin |
-| `NODE_ENV` | No | — | Set to `production` for static file serving |
+| `NODE_ENV` | No | — | Set to `production` for static file serving. Also switches logs to one JSON object per line; anything else gives readable, colored logs (needs the `pino-pretty` dev dependency) |
+| `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. `debug` adds HLS playlist and segment requests. An unknown value logs a warning and falls back to `info` |
 | `SOURCE_COMMIT` | No | — | Read at startup as the version reported by `/health`. Coolify sets this automatically |
+
+Every response carries an `X-Request-Id` header (the caller's own, if it sends one made of letters, digits, `.`, `_`, `:` or `-`, up to 128 characters), and that request's log lines carry the same id as `reqId`. Logged strings and `api_key` fields are scrubbed to `***`.
 
 ### Build-time (Docker)
 
@@ -305,7 +308,7 @@ The most common cause is a misconfigured `BASE_URL`. Check what the M3U actually
 curl http://your-host:3336/iptv/channels.m3u | head
 ```
 
-If the URL after each `#EXTINF` line doesn't start with `http://your-host:3336/...`, your `BASE_URL` env var isn't a real URL. Builds from `c159e6b` onwards log a `WARNING: BASE_URL is not a valid URL …` line at startup when this happens — check `docker logs <container>` for it. Set `BASE_URL` explicitly in your env (or Coolify's Environment Variables UI) to fix.
+If the URL after each `#EXTINF` line doesn't start with `http://your-host:3336/...`, your `BASE_URL` env var isn't a real URL. Builds from `c159e6b` onwards log a warning at startup when this happens: look for `"msg":"BASE_URL is not a valid URL …"` (with the bad value in `baseUrl`) in `docker logs <container>`. Set `BASE_URL` explicitly in your env (or Coolify's Environment Variables UI) to fix.
 
 ### Stale EPG / Guide shows wrong content
 
@@ -376,10 +379,11 @@ Jellyfin caches codec probe results per channel. If you changed the stream pipel
 
 Each channel has an **Audio Language** setting (default: English). For anime channels, set this to Japanese (`jpn`). The setting uses ISO 639-2 language codes; common aliases (`en`/`eng`/`english`, `ja`/`jpn`/`japanese`, `es`/`spa`/`spanish`, `fr`/`fre`/`fra`/`french`, `de`/`ger`/`deu`/`german`) are all accepted.
 
-The server resolves the matching `AudioStreamIndex` per item by inspecting Jellyfin's `MediaSources[0].MediaStreams`. If a file has no audio track tagged with the requested language, the server falls through to Jellyfin's default selection and logs:
+The server resolves the matching `AudioStreamIndex` per item by inspecting Jellyfin's `MediaSources[0].MediaStreams`. If a file has no audio track tagged with the requested language, the server falls through to Jellyfin's default selection and logs (one JSON line, shown here wrapped):
 
 ```
-[stream] <ChannelName>: no '<lang>' audio track on <Title> — using Jellyfin default
+{"level":30,"component":"stream","channel":"<ChannelName>","language":"<lang>","title":"<Title>",
+ "msg":"no audio track in the channel language, using Jellyfin default"}
 ```
 
 If you see that line for files you expect to be in English, the source file isn't language-tagged — fix the metadata in Jellyfin (or run `mediainfo` to confirm) and the next batch will pick it up.
@@ -396,7 +400,7 @@ Schema changes are numbered migrations in `src/server/migrations.ts`, and the da
 
 Schema changes only ever add columns with defaults, so an older build runs fine against a newer database — rolling back the app does not require rolling back the database. Rolling back to 1.1.0 or 1.0.0 still works: those builds ignore `user_version`. Rolling forward again from one of them is also fine, since the next start only adds what is missing.
 
-Before a migration changes the schema of a database that already holds channels, the server writes a snapshot next to it: `virtual-tv.db.pre-migration-<timestamp>.bak` (look for `[db] backed up to ...` in the logs). To restore it, stop the container, then replace the database with the snapshot and delete the WAL side files:
+Before a migration changes the schema of a database that already holds channels, the server writes a snapshot next to it: `virtual-tv.db.pre-migration-<timestamp>.bak` (look for a `component: "db"` log line containing `backed up to`; it names the snapshot path). To restore it, stop the container, then replace the database with the snapshot and delete the WAL side files:
 
 ```bash
 cd /path/to/data   # the volume mounted at /app/data

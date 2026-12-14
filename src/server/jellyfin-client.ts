@@ -1,5 +1,8 @@
 import type { JellyfinItem, ChannelFilter } from "../shared/types.js";
 import { getEnv } from "./env.js";
+import { logger } from "./logger.js";
+
+const log = logger.child({ component: "jellyfin" });
 
 const { JELLYFIN_URL, JELLYFIN_API_KEY } = getEnv();
 
@@ -270,13 +273,13 @@ async function queryItems(params: URLSearchParams): Promise<JellyfinItem[]> {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (!response.ok) {
-      console.warn(`[jellyfin] query failed with status ${response.status}: ${url}`);
+      log.warn({ status: response.status, url }, "query failed");
       return [];
     }
     const data = await response.json();
     return (data.Items || []).filter((item: JellyfinItem) => item.RunTimeTicks > 0);
   } catch (err) {
-    console.warn(`[jellyfin] query error:`, err instanceof Error ? err.message : err);
+    log.warn({ error: err instanceof Error ? err.message : String(err) }, "query error");
     return [];
   }
 }
@@ -289,13 +292,13 @@ async function queryItemsRaw(params: URLSearchParams): Promise<JellyfinItem[]> {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (!response.ok) {
-      console.warn(`[jellyfin] query failed with status ${response.status}: ${url}`);
+      log.warn({ status: response.status, url }, "query failed");
       return [];
     }
     const data = await response.json();
     return data.Items || [];
   } catch (err) {
-    console.warn(`[jellyfin] query error:`, err instanceof Error ? err.message : err);
+    log.warn({ error: err instanceof Error ? err.message : String(err) }, "query error");
     return [];
   }
 }

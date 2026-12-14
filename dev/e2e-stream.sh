@@ -13,7 +13,7 @@ cd "$ROOT"
 [ -f "$ROOT/test-media/office.ts" ] || ffmpeg -loglevel error -y -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=f=440:r=48000 -t 40 -c:v libx264 -preset ultrafast -c:a aac -ac 2 -f mpegts "$ROOT/test-media/office.ts"
 [ -f "$ROOT/test-media/parks.ts" ] || ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=f=880:r=48000 -t 40 -c:v libx264 -preset ultrafast -c:a aac -ac 2 -f mpegts "$ROOT/test-media/parks.ts"
 node dev/mock-jellyfin.mjs "$ROOT/test-media" > "$W/mock.log" 2>&1 & MOCK=$!
-DB_PATH=$W/db.sqlite PORT=3111 JELLYFIN_URL=http://127.0.0.1:8096 JELLYFIN_API_KEY=k BASE_URL=http://127.0.0.1:3111 \
+NODE_ENV=production DB_PATH=$W/db.sqlite PORT=3111 JELLYFIN_URL=http://127.0.0.1:8096 JELLYFIN_API_KEY=k BASE_URL=http://127.0.0.1:3111 \
   npx tsx src/server/index.ts > "$W/server.log" 2>&1 & SRV=$!
 # tsx's real server is a grandchild whose cmdline lacks "tsx", and it exits
 # asynchronously; wait for the port to close so a back-to-back run doesn't
@@ -46,7 +46,7 @@ node -e 'const r=require("http").get(process.argv[1],res=>{setTimeout(()=>res.pa
   "http://127.0.0.1:3111/iptv/stream/$CH.ts"
 sleep 8
 LEFT=0; for p in /proc/[0-9]*; do tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '^ffmpeg .*-f concat' && LEFT=$((LEFT+1)); done
-echo "== batches =="; grep -E "^\[stream\]|skipping" "$W/server.log" | cut -c1-200
+echo "== batches =="; grep -E '"component":"stream"|"stream (dis)?connected"' "$W/server.log" | cut -c1-240
 echo "== upstream requests =="; cat "$W/mock.log"
 echo "== delivered (25fps test clips) =="
 N=$(ffprobe -v error -select_streams v -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$W/out.ts" | grep -Eo "[0-9]+" | sort -n | tail -1)

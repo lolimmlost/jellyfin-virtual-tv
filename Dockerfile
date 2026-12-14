@@ -23,6 +23,8 @@ RUN printf '{"version":"%s","builtAt":"%s"}\n' "$GIT_SHA" "$(date -u +%FT%TZ)" >
 
 VOLUME ["/app/data"]
 ENV DB_PATH=/app/data/virtual-tv.db
+# JSON logs (logger.ts prints pretty logs unless NODE_ENV is production).
+ENV NODE_ENV=production
 
 EXPOSE 3000
 

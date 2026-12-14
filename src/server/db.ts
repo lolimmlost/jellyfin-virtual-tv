@@ -3,7 +3,10 @@ import path from "path";
 import { mkdirSync } from "fs";
 import type { Channel, ChannelFilter } from "../shared/types.js";
 import { getEnv } from "./env.js";
+import { logger } from "./logger.js";
 import { migrate } from "./migrations.js";
+
+const log = logger.child({ component: "db" });
 
 const { DB_PATH } = getEnv();
 
@@ -19,7 +22,7 @@ db.pragma("foreign_keys = ON");
 // Bring the schema up to date before anything reads it. Versions are tracked
 // in PRAGMA user_version; see migrations.ts. Throws (and the server refuses to
 // start) if a migration fails or the database is newer than this build.
-migrate(db, { dbPath: DB_PATH, log: (message) => console.log(message) });
+migrate(db, { dbPath: DB_PATH, log: (message) => log.info(message) });
 
 export default db;
 
