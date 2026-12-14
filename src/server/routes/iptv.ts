@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { spawn, execSync, type ChildProcess } from "child_process";
-import { writeFileSync, readFileSync, unlinkSync, mkdtempSync, rmdirSync, existsSync, readdirSync, mkdirSync } from "fs";
+import { writeFileSync, readFileSync, unlinkSync, mkdtempSync, rmdirSync, rmSync, existsSync, readdirSync, mkdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { randomUUID } from "crypto";
@@ -13,9 +13,11 @@ import { redactSecrets } from "../ffmpeg-filters.js";
 import { buildFfmpegArgs } from "../ffmpeg-args.js";
 import { getEnv } from "../env.js";
 import { logger, requestLog } from "../logger.js";
+import { onShutdown, isShuttingDown } from "../shutdown.js";
 
 const hlsLog = logger.child({ component: "hls" });
 const streamLog = logger.child({ component: "stream" });
+const shutdownLog = logger.child({ component: "shutdown" });
 const componentLog = (tag: string) => (tag === "hls" ? hlsLog : tag === "stream" ? streamLog : logger.child({ component: tag }));
 
 export const iptvRouter = Router();
@@ -80,7 +82,7 @@ function stopFfmpeg(proc: ChildProcess) {
 }
 
 // Periodic cleanup of idle HLS sessions
-setInterval(() => {
+const hlsCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [channelId, session] of hlsSessions) {
     if ((now - session.lastAccess) > HLS_IDLE_TIMEOUT_MS) {
@@ -109,6 +111,69 @@ function stopHlsSession(channelId: string) {
   hlsSessions.delete(channelId);
   hlsLog.info({ channelId }, "session stopped and cleaned up");
 }
+
+// ── Shutdown ────────────────────────────────────────────────────────────
+// Live /stream ffmpeg processes, so shutdown can stop them. Added on spawn,
+// removed on close.
+const streamProcs = new Set<ChildProcess>();
+
+const SHUTDOWN_FFMPEG_GRACE_MS = 2500;
+const SHUTDOWN_FFMPEG_KILL_WAIT_MS = 500;
+
+function hasExited(proc: ChildProcess): boolean {
+  return proc.exitCode !== null || proc.signalCode !== null;
+}
+
+function waitForExit(procs: ChildProcess[], ms: number): Promise<void> {
+  const waits = procs
+    .filter((p) => !hasExited(p))
+    .map((p) => new Promise<void>((resolve) => p.once("exit", () => resolve())));
+  if (waits.length === 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    Promise.all(waits).then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+// Waits for ffmpeg to exit after SIGTERM, then SIGKILLs any that haven't, well
+// inside the shutdown deadline (stopFfmpeg's own backstop is 5s).
+async function waitOrKill(procs: ChildProcess[]): Promise<void> {
+  await waitForExit(procs, SHUTDOWN_FFMPEG_GRACE_MS);
+  const left = procs.filter((p) => !hasExited(p));
+  if (left.length === 0) return;
+  shutdownLog.warn(`SIGKILL ${left.length} ffmpeg process(es) still running after ${SHUTDOWN_FFMPEG_GRACE_MS}ms`);
+  for (const p of left) p.kill("SIGKILL");
+  await waitForExit(left, SHUTDOWN_FFMPEG_KILL_WAIT_MS);
+}
+
+// Hooks run in reverse order: the cleanup timer stops first, then HLS
+// sessions, then the raw TS streams.
+onShutdown("iptv-streams", async () => {
+  const procs = [...streamProcs];
+  shutdownLog.info(`stopping ${procs.length} /stream ffmpeg process(es)`);
+  for (const p of procs) stopFfmpeg(p);
+  await waitOrKill(procs);
+}, { timeoutMs: SHUTDOWN_FFMPEG_GRACE_MS + SHUTDOWN_FFMPEG_KILL_WAIT_MS + 500 });
+
+onShutdown("iptv-hls", async () => {
+  const sessions = [...hlsSessions.values()];
+  const procs = sessions.map((s) => s.ffmpeg).filter((p): p is ChildProcess => p !== null);
+  shutdownLog.info(`stopping ${sessions.length} HLS session(s), ${procs.length} ffmpeg process(es)`);
+  for (const s of sessions) stopHlsSession(s.channelId);
+  await waitOrKill(procs);
+  // ffmpeg may have written a segment after stopHlsSession emptied the
+  // folder, which leaves rmdirSync failing on a non-empty dir. Remove what's left.
+  for (const s of sessions) {
+    try { rmSync(s.dir, { recursive: true, force: true }); } catch {}
+  }
+}, { timeoutMs: SHUTDOWN_FFMPEG_GRACE_MS + SHUTDOWN_FFMPEG_KILL_WAIT_MS + 500 });
+
+onShutdown("iptv-hls-cleanup-timer", () => {
+  clearInterval(hlsCleanupTimer);
+});
 
 function getOrCreateHlsSession(channel: Channel): HlsSession {
   let session = hlsSessions.get(channel.id);
@@ -304,6 +369,9 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
 
       const concatFile = join(session.dir, "concat.txt");
       await writeConcatFile(channel, plan, concatFile, { jellyfinUrl, apiKey, staticStream: false, logTag: "hls" });
+      // The session may have been stopped (idle cleanup or shutdown) while
+      // the batch was being planned. Don't start an ffmpeg nobody will stop.
+      if (session.stopping) break;
 
       const batchDurationSec = batchCapSeconds(plan);
       const titles = plan.slots.map((s) => s.title).join(" → ");
@@ -535,6 +603,11 @@ iptvRouter.get("/hls/:channelId/stream.m3u8", async (req, res) => {
     return;
   }
 
+  if (isShuttingDown()) {
+    res.status(503).json({ error: "Server is shutting down" });
+    return;
+  }
+
   const session = getOrCreateHlsSession(channel);
   session.lastAccess = Date.now();
 
@@ -642,6 +715,10 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
     res.status(503).json({ error: "Jellyfin not configured" });
     return;
   }
+  if (isShuttingDown()) {
+    res.status(503).json({ error: "Server is shutting down" });
+    return;
+  }
 
   res.setHeader("Content-Type", "video/mp2t");
   res.setHeader("Transfer-Encoding", "chunked");
@@ -658,7 +735,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
     // clock, so re-reading the clock per batch would jump PTS backwards.
     let ptsOffset = getPtsOffsetSeconds(channel.id);
 
-    while (!closed && !res.writableEnded) {
+    while (!closed && !res.writableEnded && !isShuttingDown()) {
       const plan = await planBatch(channel, cursorMs);
       if (!plan) {
         await sleep(5000);
@@ -673,6 +750,12 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
         staticStream: channel.streamMode === "copy",
         logTag: "stream",
       });
+      // Shutdown may have started while the batch was being planned. Don't
+      // start an ffmpeg the shutdown hook has already passed over.
+      if (closed || isShuttingDown()) {
+        try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+        break;
+      }
 
       // Cap ffmpeg at the batch's scheduled length so the stream stays in
       // sync with the EPG — without it, transcoding timing differences
@@ -708,6 +791,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
         const ffmpeg = spawn("ffmpeg", ffmpegArgs, {
           stdio: ["ignore", "pipe", "pipe"],
         });
+        streamProcs.add(ffmpeg);
         const streamId = trackStreamStart(channel.id);
         const stderrChunks: Buffer[] = [];
         let stderrLen = 0;
@@ -765,10 +849,12 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
 
         ffmpeg.on("close", (code) => {
           clearInterval(pacer);
+          streamProcs.delete(ffmpeg);
           // A viewer leaving makes us SIGTERM ffmpeg, which exits non-zero: not a failure.
           trackStreamEnd(streamId, code, { stoppedByUs: closed || stoppingFfmpeg.has(ffmpeg) });
           req.removeListener("close", onClose);
-          if (code !== 0 && code !== null && !closed) {
+          // A shutdown SIGTERM exits ffmpeg with 255: not a stream failure.
+          if (code !== 0 && code !== null && !closed && !isShuttingDown()) {
             const stderrTail = redactSecrets(Buffer.concat(stderrChunks).toString("utf8").slice(-500));
             const errMsg = `ffmpeg exited ${code} for ${channel.name} after ${Math.round(progress.seconds)}s of ${batchDurationSec}s`;
             log.error({ channel: channel.name, code, stderr: stderrTail }, errMsg);
@@ -803,7 +889,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
       if (progress.seconds > 0) {
         ptsOffset = (ptsOffset + progress.seconds + PTS_BATCH_GAP_SEC) % PTS_WRAP_SEC;
       }
-      if (exitCode !== 0 && !closed) await sleep(2000);
+      if (exitCode !== 0 && !closed && !isShuttingDown()) await sleep(2000);
     }
 
     if (!res.writableEnded) res.end();

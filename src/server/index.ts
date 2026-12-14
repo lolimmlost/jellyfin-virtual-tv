@@ -13,6 +13,9 @@ import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.j
 import { getStreamStats } from "./runtime-stats.js";
 import { logger, requestLogger } from "./logger.js";
 import { errorMiddleware, notFound } from "./errors.js";
+import { shutdown, isShuttingDown } from "./shutdown.js";
+
+const shutdownLog = logger.child({ component: "shutdown" });
 
 const healthLog = logger.child({ component: "health" });
 
@@ -128,6 +131,23 @@ app.get("*", (_req, res) => {
 // { code, message, details } and anything else into a generic 500.
 app.use(errorMiddleware);
 
-app.listen(PORT, "0.0.0.0", () => {
+const server = app.listen(PORT, "0.0.0.0", () => {
   logger.info({ port: PORT }, "Virtual TV server running");
 });
+
+// Graceful shutdown. Docker sends SIGTERM on every redeploy and SIGKILL 10s
+// later; Ctrl+C in dev sends SIGINT. Stop taking new connections, run the
+// shutdown hooks (ffmpeg, HLS temp folders, SQLite) within their 8s deadline,
+// then exit. server.close() isn't awaited: an open /stream response only ends
+// once the hooks have stopped its ffmpeg.
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    if (isShuttingDown()) {
+      shutdownLog.info(`${signal} received again, already shutting down`);
+      return;
+    }
+    shutdownLog.info(`${signal} received, stopping (pid ${process.pid})`);
+    server.close();
+    shutdown(signal).then(() => process.exit(0));
+  });
+}
