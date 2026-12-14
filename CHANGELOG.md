@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Channel setting defaults live in one place, `src/shared/channel-defaults.ts`; the server and the channel editor both use it, and the editor now saves its whole draft (#12).
+
 ## 1.1.0 — 2026-12-13
 
 ### Added

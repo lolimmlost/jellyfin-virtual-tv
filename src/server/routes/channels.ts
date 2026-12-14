@@ -5,6 +5,7 @@ import { invalidateSchedule } from "../schedule.js";
 import { fetchItemsForFilter } from "../jellyfin-client.js";
 import type { Channel, ChannelFilter } from "../../shared/types.js";
 import { validateChannelInput } from "../channel-validation.js";
+import { withChannelDefaults } from "../../shared/channel-defaults.js";
 
 export const channelRouter = Router();
 
@@ -35,16 +36,18 @@ channelRouter.post("/", (req, res) => {
     return;
   }
 
-  const id = newId();
-  const filtersJson = JSON.stringify(filters || {});
+  const ch = withChannelDefaults(
+    { id: newId(), name, number, filters: filters || {}, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, logoUrl },
+    { blankAsMissing: true },
+  );
 
   try {
     db.prepare(`
       INSERT INTO channels (id, name, number, filters, shuffle_mode, stream_mode, audio_language, audio_gain_db, audio_normalize, logo_url)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, name, number, filtersJson, shuffleMode || "random", streamMode || "transcode", audioLanguage || "eng", audioGainDb ?? 0, audioNormalize ? 1 : 0, logoUrl || null);
+    `).run(ch.id, ch.name, ch.number, JSON.stringify(ch.filters), ch.shuffleMode, ch.streamMode, ch.audioLanguage, ch.audioGainDb, ch.audioNormalize ? 1 : 0, ch.logoUrl || null);
 
-    const row = db.prepare("SELECT * FROM channels WHERE id = ?").get(id) as ChannelRow;
+    const row = db.prepare("SELECT * FROM channels WHERE id = ?").get(ch.id) as ChannelRow;
     res.status(201).json({ channel: rowToChannel(row) });
   } catch (err: unknown) {
     if (err instanceof Error && (err as Error & { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") {

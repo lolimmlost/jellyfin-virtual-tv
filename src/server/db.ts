@@ -3,6 +3,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { mkdirSync } from "fs";
 import type { Channel, ChannelFilter } from "../shared/types.js";
+import { withChannelDefaults } from "../shared/channel-defaults.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -77,16 +78,20 @@ export interface ChannelRow {
 }
 
 export function rowToChannel(row: ChannelRow): Channel {
-  return {
+  // Columns are NOT NULL with defaults, so a missing value can only be "".
+  // stream_mode and audio_language have always read "" as the default;
+  // shuffle_mode has not ("" schedules sequentially), so it is passed as is
+  // to keep existing guides in sync.
+  return withChannelDefaults({
     id: row.id,
     name: row.name,
     number: row.number,
     filters: JSON.parse(row.filters) as ChannelFilter,
     shuffleMode: row.shuffle_mode as Channel["shuffleMode"],
-    streamMode: (row.stream_mode || "transcode") as Channel["streamMode"],
-    audioLanguage: row.audio_language || "eng",
-    audioGainDb: row.audio_gain_db ?? 0,
+    streamMode: (row.stream_mode || undefined) as Channel["streamMode"] | undefined,
+    audioLanguage: row.audio_language || undefined,
+    audioGainDb: row.audio_gain_db ?? undefined,
     audioNormalize: row.audio_normalize === 1,
     logoUrl: row.logo_url ?? undefined,
-  };
+  });
 }
