@@ -31,6 +31,9 @@ export interface Env {
   /** Most ffmpeg streams (/iptv/stream connections plus HLS sessions) at once. 0 = unlimited. */
   readonly MAX_CONCURRENT_STREAMS: number;
   readonly SOURCE_COMMIT?: string;
+  /** Sentry project DSN. Unset means error tracking is off (see instrument.ts). */
+  readonly SENTRY_DSN?: string;
+  readonly NODE_ENV?: string;
 }
 
 export type EnvSource = Record<string, string | undefined>;
@@ -89,6 +92,7 @@ const schemas = {
   MAX_CONCURRENT_STREAMS: wholeNumber(0, Number.MAX_SAFE_INTEGER),
   // Same check as before the schema: scheme://host at the start.
   BASE_URL: z.string().regex(/^https?:\/\/[^\s/]+/i),
+  SENTRY_DSN: z.string().trim().refine(isHttpUrl, "must be a Sentry DSN URL, e.g. https://key@o0.ingest.sentry.io/0"),
 };
 
 /**
@@ -112,7 +116,7 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
     const result = schema.safeParse(raw);
     if (result.success) return result.data;
     // JELLYFIN_URL can carry credentials, so its value is never echoed.
-    const shown = name === "JELLYFIN_URL" ? "" : ` (got "${raw}")`;
+    const shown = name === "JELLYFIN_URL" || name === "SENTRY_DSN" ? "" : ` (got "${raw}")`;
     issues.push(`${name}: ${result.error.issues[0]?.message ?? "invalid"}${shown}`);
     return undefined;
   };
@@ -136,6 +140,7 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
   const CHANNEL_ITEM_LIMIT = parse("CHANNEL_ITEM_LIMIT", schemas.CHANNEL_ITEM_LIMIT) ?? DEFAULTS.CHANNEL_ITEM_LIMIT;
   const MAX_CONCURRENT_STREAMS =
     parse("MAX_CONCURRENT_STREAMS", schemas.MAX_CONCURRENT_STREAMS) ?? DEFAULTS.MAX_CONCURRENT_STREAMS;
+  const SENTRY_DSN = parse("SENTRY_DSN", schemas.SENTRY_DSN);
 
   // Same parsing as parseCorsOrigins in cors.ts: split, trim, drop empties.
   const corsRaw = read("CORS_ORIGIN");
@@ -154,6 +159,8 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
     CHANNEL_ITEM_LIMIT,
     MAX_CONCURRENT_STREAMS,
     SOURCE_COMMIT: read("SOURCE_COMMIT"),
+    SENTRY_DSN,
+    NODE_ENV: read("NODE_ENV"),
   };
   return { env: Object.freeze(env), warnings };
 }

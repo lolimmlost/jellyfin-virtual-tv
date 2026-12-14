@@ -11,5 +11,7 @@ export default defineConfig({
   },
   build: {
     outDir: "dist/client",
+    // Maps are built for a later Sentry upload (#33) but not referenced or served.
+    sourcemap: "hidden",
   },
 });
