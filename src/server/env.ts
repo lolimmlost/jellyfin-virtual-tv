@@ -3,7 +3,9 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 // Every runtime setting the server reads goes through this file. Nothing else
-// in src/server reads process.env: call getEnv() instead.
+// in src/server reads process.env: call getEnv() instead. One exception:
+// logger.ts reads LOG_LEVEL and NODE_ENV itself, because the logger has to work
+// before (and while) the rest of the environment is validated.
 //
 // Two kinds of problem are handled differently, on purpose:
 // - Missing Jellyfin settings and a malformed BASE_URL only warn. Dev against
@@ -149,16 +151,23 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
 }
 
 let cached: Env | undefined;
+let cachedWarnings: readonly string[] = [];
 
 /**
- * The validated process environment, loaded once. Warnings are logged on the
- * first successful load. Throws EnvError if the environment is invalid.
+ * The validated process environment, loaded once. Throws EnvError if the
+ * environment is invalid. Non-fatal warnings are kept for envWarnings();
+ * check-env.ts logs them at startup.
  */
 export function getEnv(): Env {
   if (!cached) {
     const { env, warnings } = loadEnv(process.env);
-    for (const warning of warnings) console.warn(warning);
+    cachedWarnings = warnings;
     cached = env;
   }
   return cached;
+}
+
+/** Non-fatal warnings from the last successful getEnv(). */
+export function envWarnings(): readonly string[] {
+  return cachedWarnings;
 }

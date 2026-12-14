@@ -11,10 +11,13 @@ import { iptvRouter } from "./routes/iptv.js";
 import { channelRouter } from "./routes/channels.js";
 import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.js";
 import { getStreamStats } from "./runtime-stats.js";
+import { logger, requestLogger } from "./logger.js";
 
-// Missing Jellyfin settings and a malformed BASE_URL are warned about by
-// getEnv() (env.ts). A malformed BASE_URL is treated as unset, so the IPTV
-// routes fall back to per-request detection instead of serving broken URLs.
+const healthLog = logger.child({ component: "health" });
+
+// Missing Jellyfin settings and a malformed BASE_URL are warned about at
+// startup (check-env.ts logs getEnv()'s warnings). A malformed BASE_URL is
+// treated as unset, so the IPTV routes fall back to per-request detection.
 
 // Resolve the running version. Priority:
 //   1. SOURCE_COMMIT env (Coolify exposes this automatically at runtime)
@@ -45,6 +48,7 @@ const versionInfo: { version: string; builtAt: string } = (() => {
 const app = express();
 const { PORT, CORS_ORIGIN } = getEnv();
 
+app.use(requestLogger());
 // No CORS headers unless CORS_ORIGIN lists the origin (GHSA-6pvf-7fpc-fr2w).
 app.use(corsMiddleware([...(CORS_ORIGIN ?? [])]));
 app.use(express.json());
@@ -69,7 +73,7 @@ app.get("/health/detailed", async (_req, res) => {
         emptyChannels.push(ch.name);
       }
     } catch (err) {
-      console.warn(`[health] schedule check failed for ${ch.name}:`, err instanceof Error ? err.message : err);
+      healthLog.warn({ channel: ch.name, error: err instanceof Error ? err.message : String(err) }, "schedule check failed");
       emptyChannels.push(ch.name);
     }
   }
@@ -87,7 +91,7 @@ app.get("/health/detailed", async (_req, res) => {
         jellyfin = { reachable: true, serverName: info.ServerName || "" };
       }
     } catch (err) {
-      console.warn("[health] Jellyfin unreachable:", err instanceof Error ? err.message : err);
+      healthLog.warn({ error: err instanceof Error ? err.message : String(err) }, "Jellyfin unreachable");
     }
   }
 
@@ -118,5 +122,5 @@ app.get("*", (_req, res) => {
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Virtual TV server running on port ${PORT}`);
+  logger.info({ port: PORT }, "Virtual TV server running");
 });

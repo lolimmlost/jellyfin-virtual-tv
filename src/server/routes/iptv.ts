@@ -10,6 +10,11 @@ import { trackStreamStart, trackStreamEnd, trackError } from "../runtime-stats.j
 import type { Channel, ScheduleSlot } from "../../shared/types.js";
 import { buildAudioFilter, redactSecrets } from "../ffmpeg-filters.js";
 import { getEnv } from "../env.js";
+import { logger, requestLog } from "../logger.js";
+
+const hlsLog = logger.child({ component: "hls" });
+const streamLog = logger.child({ component: "stream" });
+const componentLog = (tag: string) => (tag === "hls" ? hlsLog : tag === "stream" ? streamLog : logger.child({ component: tag }));
 
 export const iptvRouter = Router();
 
@@ -131,7 +136,7 @@ function stopHlsSession(channelId: string) {
     }
   } catch {}
   hlsSessions.delete(channelId);
-  console.log(`[hls] ${channelId}: session stopped and cleaned up`);
+  hlsLog.info({ channelId }, "session stopped and cleaned up");
 }
 
 function getOrCreateHlsSession(channel: Channel): HlsSession {
@@ -153,7 +158,7 @@ function getOrCreateHlsSession(channel: Channel): HlsSession {
     loopRunning: false,
   };
   hlsSessions.set(channel.id, session);
-  console.log(`[hls] ${channel.name}: session created at ${dir}`);
+  hlsLog.info({ channel: channel.name, dir }, "session created");
   return session;
 }
 
@@ -246,7 +251,10 @@ async function writeConcatFile(
     if (audioIdx != null) {
       params.set("AudioStreamIndex", String(audioIdx));
     } else {
-      console.log(`[${opts.logTag}] ${channel.name}: no '${channel.audioLanguage}' audio track on ${bSlot.title} — using Jellyfin default`);
+      componentLog(opts.logTag).info(
+        { channel: channel.name, language: channel.audioLanguage, title: bSlot.title },
+        "no audio track in the channel language, using Jellyfin default",
+      );
     }
     // Only seek into the first slot (it's already in progress)
     if (i === 0 && plan.offsetSeconds > 0) {
@@ -296,7 +304,10 @@ function advanceCursor(
   state.failedStarts++;
   if (state.failedStarts >= MAX_FAILED_STARTS) {
     state.failedStarts = 0;
-    console.error(`[${logTag}] ${channel.name}: ${plan.slots[0].title} failed to start ${MAX_FAILED_STARTS}x — skipping to next slot`);
+    componentLog(logTag).error(
+      { channel: channel.name, title: plan.slots[0].title, attempts: MAX_FAILED_STARTS },
+      "slot failed to start repeatedly, skipping to next slot",
+    );
     return toMs(plan.slots[0].endTime);
   }
   return plan.contentStartMs;
@@ -325,7 +336,10 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
 
       const batchDurationSec = batchCapSeconds(plan);
       const titles = plan.slots.map((s) => s.title).join(" → ");
-      console.log(`[hls] ${channel.name}: batch of ${plan.slots.length} — ${titles} (offset ${plan.offsetSeconds}s, cap ${batchDurationSec}s)`);
+      hlsLog.info(
+        { channel: channel.name, slots: plan.slots.length, titles, offsetSec: plan.offsetSeconds, capSec: batchDurationSec },
+        "starting batch",
+      );
 
       const m3u8Path = join(session.dir, "stream.m3u8");
       const segmentPattern = join(session.dir, "seg_%05d.ts");
@@ -384,10 +398,19 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
           const stderrTail = redactSecrets(Buffer.concat(stderrChunks).toString("utf8").slice(-500));
           if (code !== 0 && code !== null && !session.stopping) {
             const errMsg = `ffmpeg exited ${code} for ${channel.name} (HLS) after ${Math.round(progress.seconds)}s of ${batchDurationSec}s`;
-            console.error(`[hls] ${errMsg}\n[hls] stderr: ${stderrTail}`);
+            hlsLog.error({ channel: channel.name, code, stderr: stderrTail }, errMsg);
             trackError(`${errMsg} — ${stderrTail}`);
           } else {
-            console.log(`[hls] ${channel.name}: ffmpeg exited code=${code} after ${Math.round(progress.seconds)}s of ${batchDurationSec}s\n[hls] stderr tail: ${stderrTail.slice(-200)}`);
+            hlsLog.info(
+              {
+                channel: channel.name,
+                code,
+                producedSec: Math.round(progress.seconds),
+                capSec: batchDurationSec,
+                stderr: stderrTail.slice(-200),
+              },
+              "ffmpeg exited",
+            );
           }
           try { unlinkSync(concatFile); } catch {}
           resolve(code);
@@ -402,7 +425,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
       // next batch. Keep lastAccess fresh so idle cleanup doesn't kill us.
       const waitMs = cursorMs - Date.now();
       if (waitMs > 0 && !session.stopping) {
-        console.log(`[hls] ${channel.name}: batch content ready, waiting ${Math.round(waitMs / 1000)}s until next batch`);
+        hlsLog.info({ channel: channel.name, waitSec: Math.round(waitMs / 1000) }, "batch content ready, waiting until next batch");
         const waitEnd = Date.now() + waitMs;
         while (Date.now() < waitEnd && !session.stopping) {
           session.lastAccess = Date.now();
@@ -411,7 +434,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
       }
     }
   } catch (err) {
-    console.error(`[hls] loop error for ${channel.name}:`, err);
+    hlsLog.error({ channel: channel.name, err }, "loop error");
   } finally {
     session.loopRunning = false;
   }
@@ -663,6 +686,7 @@ const STREAM_MAX_LEAD_MS = 90_000;
 iptvRouter.get("/stream/:channelId", async (req, res) => {
   const channel = findChannel(req, res);
   if (!channel) return;
+  const log = requestLog(res).child({ component: "stream" });
 
   const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (!jellyfinUrl || !apiKey) {
@@ -707,7 +731,18 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
       const batchDurationSec = batchCapSeconds(plan);
       const titles = plan.slots.map((s) => s.title).join(" → ");
       const leadSec = Math.round((plan.contentStartMs - Date.now()) / 1000);
-      console.log(`[stream] ${channel.name}: batch of ${plan.slots.length} — ${titles} (offset ${plan.offsetSeconds}s, cap ${batchDurationSec}s, lead ${leadSec}s, pts +${Math.round(ptsOffset)}s)`);
+      log.info(
+        {
+          channel: channel.name,
+          slots: plan.slots.length,
+          titles,
+          offsetSec: plan.offsetSeconds,
+          capSec: batchDurationSec,
+          leadSec,
+          ptsSec: Math.round(ptsOffset),
+        },
+        "starting batch",
+      );
 
       const progress = createProgressParser();
 
@@ -799,14 +834,22 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
           if (code !== 0 && code !== null && !closed) {
             const stderrTail = redactSecrets(Buffer.concat(stderrChunks).toString("utf8").slice(-500));
             const errMsg = `ffmpeg exited ${code} for ${channel.name} after ${Math.round(progress.seconds)}s of ${batchDurationSec}s`;
-            console.error(`[stream] ${errMsg}\n[stream] stderr: ${stderrTail}`);
+            log.error({ channel: channel.name, code, stderr: stderrTail }, errMsg);
             trackError(`${errMsg} — ${stderrTail}`);
           } else if (code === 0 && !closed && progress.seconds < batchDurationSec - 2) {
             // ffmpeg's concat demuxer exits 0 when a later file fails to open,
             // so a short clean exit is the only trace of a mid-batch failure.
             const errLines = redactSecrets(Buffer.concat(stderrChunks).toString("utf8"))
               .split(/[\r\n]+/).filter((l) => /error|failed|invalid/i.test(l)).slice(-3).join("\n");
-            console.warn(`[stream] ${channel.name}: batch ended early (exit 0) after ${Math.round(progress.seconds)}s of ${batchDurationSec}s${errLines ? `\n[stream] ${errLines}` : ""}`);
+            log.warn(
+              {
+                channel: channel.name,
+                producedSec: Math.round(progress.seconds),
+                capSec: batchDurationSec,
+                ...(errLines ? { stderr: errLines } : {}),
+              },
+              "batch ended early (exit 0)",
+            );
           }
           try { unlinkSync(concatFile); } catch {}
           try { rmdirSync(tempDir); } catch {}
@@ -830,7 +873,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
   };
 
   streamLoop().catch((err) => {
-    console.error(`[stream] loop error for ${channel.name}:`, err);
+    log.error({ channel: channel.name, err }, "loop error");
     if (!res.writableEnded) res.end();
   });
 });
