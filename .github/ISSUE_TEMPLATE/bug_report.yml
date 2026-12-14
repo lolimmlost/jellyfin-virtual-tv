@@ -123,13 +123,13 @@ body:
       label: Server logs around the failure
       description: |
         Last ~100 lines from the virtual-tv container (`docker logs --tail 100 <container>`).
-        For streaming bugs, include the `[stream]`/`[hls]` line for the affected channel and any `[stream] ffmpeg exited` lines that follow.
+        For streaming bugs, include the lines with `"component":"stream"` or `"component":"hls"` for the affected channel, including any `ffmpeg exited` lines that follow.
 
         Redact JELLYFIN_URL/API key if they appear.
       render: text
       placeholder: |
-        2026-05-08T01:23:45.123Z [stream] Spongebob: batch of 3 — ...
-        2026-05-08T01:23:46.012Z [stream] ffmpeg exited 1 for Spongebob — ...
+        {"level":30,"time":"2026-05-08T01:23:45.123Z","component":"stream","channel":"Spongebob","slots":3,"msg":"starting batch"}
+        {"level":50,"time":"2026-05-08T01:23:46.012Z","component":"stream","channel":"Spongebob","code":1,"msg":"ffmpeg exited 1 for Spongebob ..."}
 
   - type: textarea
     id: ffprobe

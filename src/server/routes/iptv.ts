@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { spawn, execSync, type ChildProcess } from "child_process";
-import { writeFileSync, readFileSync, unlinkSync, mkdtempSync, rmdirSync, existsSync, readdirSync, mkdirSync } from "fs";
+import { writeFileSync, readFileSync, unlinkSync, mkdtempSync, rmdirSync, rmSync, existsSync, readdirSync, mkdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { randomUUID } from "crypto";
@@ -8,11 +8,26 @@ import { getAllChannels, getSchedule, generateSchedule, getCurrentSlot, getFirst
 import { getAudioStreamIndex } from "../jellyfin-client.js";
 import { trackStreamStart, trackStreamEnd, trackError } from "../runtime-stats.js";
 import type { Channel, ScheduleSlot } from "../../shared/types.js";
-import { buildAudioFilter, redactSecrets } from "../ffmpeg-filters.js";
+import { withChannelDefaults } from "../../shared/channel-defaults.js";
+import { redactSecrets } from "../ffmpeg-filters.js";
+import { buildFfmpegArgs } from "../ffmpeg-args.js";
+import { getEnv } from "../env.js";
+import { logger, requestLog } from "../logger.js";
+import { onShutdown, isShuttingDown } from "../shutdown.js";
+import { createStreamLimiter, sendStreamLimitReached, type ReleaseSlot } from "../limits.js";
+
+const hlsLog = logger.child({ component: "hls" });
+const streamLog = logger.child({ component: "stream" });
+const shutdownLog = logger.child({ component: "shutdown" });
+const componentLog = (tag: string) => (tag === "hls" ? hlsLog : tag === "stream" ? streamLog : logger.child({ component: tag }));
 
 export const iptvRouter = Router();
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+// One slot per running ffmpeg: each /stream connection and each HLS channel
+// session. MAX_CONCURRENT_STREAMS=0 (the default) means unlimited.
+const streamLimiter = createStreamLimiter(getEnv().MAX_CONCURRENT_STREAMS);
 
 // ── HLS session management ──────────────────────────────────────────────
 // One HLS session per channel. ffmpeg writes .ts segments + .m3u8 playlist
@@ -26,6 +41,8 @@ interface HlsSession {
   lastAccess: number;
   stopping: boolean;
   loopRunning: boolean;
+  /** Frees this session's stream slot. */
+  releaseSlot: ReleaseSlot;
 }
 
 const hlsSessions = new Map<string, HlsSession>();
@@ -71,39 +88,8 @@ function stopFfmpeg(proc: ChildProcess) {
   proc.once("exit", () => clearTimeout(timer));
 }
 
-// Re-encode every concat boundary to libx264/aac with fixed parameters.
-// Without this, -c copy passes through whatever SPS/PPS/profile/resolution
-// each Jellyfin transcode produced, and consecutive episodes can have
-// mismatched headers — decoder stalls video while audio keeps playing.
-const TRANSCODE_VIDEO_ARGS = [
-  "-c:v", "libx264",
-  "-preset", "veryfast",
-  "-tune", "zerolatency",
-  "-profile:v", "high",
-  "-level", "4.1",
-  "-pix_fmt", "yuv420p",
-  "-g", "60",
-  "-keyint_min", "60",
-  "-sc_threshold", "0",
-  "-b:v", "6000k",
-  "-maxrate", "8000k",
-  "-bufsize", "12000k",
-];
-const TRANSCODE_AUDIO_ARGS = [
-  "-c:a", "aac",
-  "-b:a", "192k",
-  "-ar", "48000",
-  "-ac", "2",
-];
-
-// Optional -af chain (loudnorm, gain) ahead of the fixed AAC encode.
-function audioArgs(channel: Channel): string[] {
-  const af = buildAudioFilter(channel);
-  return af ? ["-af", af, ...TRANSCODE_AUDIO_ARGS] : TRANSCODE_AUDIO_ARGS;
-}
-
 // Periodic cleanup of idle HLS sessions
-setInterval(() => {
+const hlsCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [channelId, session] of hlsSessions) {
     if ((now - session.lastAccess) > HLS_IDLE_TIMEOUT_MS) {
@@ -130,15 +116,83 @@ function stopHlsSession(channelId: string) {
     }
   } catch {}
   hlsSessions.delete(channelId);
-  console.log(`[hls] ${channelId}: session stopped and cleaned up`);
+  session.releaseSlot();
+  hlsLog.info({ channelId }, "session stopped and cleaned up");
 }
 
-function getOrCreateHlsSession(channel: Channel): HlsSession {
+// ── Shutdown ────────────────────────────────────────────────────────────
+// Live /stream ffmpeg processes, so shutdown can stop them. Added on spawn,
+// removed on close.
+const streamProcs = new Set<ChildProcess>();
+
+const SHUTDOWN_FFMPEG_GRACE_MS = 2500;
+const SHUTDOWN_FFMPEG_KILL_WAIT_MS = 500;
+
+function hasExited(proc: ChildProcess): boolean {
+  return proc.exitCode !== null || proc.signalCode !== null;
+}
+
+function waitForExit(procs: ChildProcess[], ms: number): Promise<void> {
+  const waits = procs
+    .filter((p) => !hasExited(p))
+    .map((p) => new Promise<void>((resolve) => p.once("exit", () => resolve())));
+  if (waits.length === 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    Promise.all(waits).then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+// Waits for ffmpeg to exit after SIGTERM, then SIGKILLs any that haven't, well
+// inside the shutdown deadline (stopFfmpeg's own backstop is 5s).
+async function waitOrKill(procs: ChildProcess[]): Promise<void> {
+  await waitForExit(procs, SHUTDOWN_FFMPEG_GRACE_MS);
+  const left = procs.filter((p) => !hasExited(p));
+  if (left.length === 0) return;
+  shutdownLog.warn(`SIGKILL ${left.length} ffmpeg process(es) still running after ${SHUTDOWN_FFMPEG_GRACE_MS}ms`);
+  for (const p of left) p.kill("SIGKILL");
+  await waitForExit(left, SHUTDOWN_FFMPEG_KILL_WAIT_MS);
+}
+
+// Hooks run in reverse order: the cleanup timer stops first, then HLS
+// sessions, then the raw TS streams.
+onShutdown("iptv-streams", async () => {
+  const procs = [...streamProcs];
+  shutdownLog.info(`stopping ${procs.length} /stream ffmpeg process(es)`);
+  for (const p of procs) stopFfmpeg(p);
+  await waitOrKill(procs);
+}, { timeoutMs: SHUTDOWN_FFMPEG_GRACE_MS + SHUTDOWN_FFMPEG_KILL_WAIT_MS + 500 });
+
+onShutdown("iptv-hls", async () => {
+  const sessions = [...hlsSessions.values()];
+  const procs = sessions.map((s) => s.ffmpeg).filter((p): p is ChildProcess => p !== null);
+  shutdownLog.info(`stopping ${sessions.length} HLS session(s), ${procs.length} ffmpeg process(es)`);
+  for (const s of sessions) stopHlsSession(s.channelId);
+  await waitOrKill(procs);
+  // ffmpeg may have written a segment after stopHlsSession emptied the
+  // folder, which leaves rmdirSync failing on a non-empty dir. Remove what's left.
+  for (const s of sessions) {
+    try { rmSync(s.dir, { recursive: true, force: true }); } catch {}
+  }
+}, { timeoutMs: SHUTDOWN_FFMPEG_GRACE_MS + SHUTDOWN_FFMPEG_KILL_WAIT_MS + 500 });
+
+onShutdown("iptv-hls-cleanup-timer", () => {
+  clearInterval(hlsCleanupTimer);
+});
+
+// Returns null when a new session would go over the stream cap.
+function getOrCreateHlsSession(channel: Channel): HlsSession | null {
   let session = hlsSessions.get(channel.id);
   if (session && !session.stopping) {
     session.lastAccess = Date.now();
     return session;
   }
+
+  const releaseSlot = streamLimiter.tryAcquire();
+  if (!releaseSlot) return null;
 
   const dir = mkdtempSync(join(tmpdir(), `vtv-hls-${channel.id.slice(0, 8)}-`));
   session = {
@@ -150,9 +204,10 @@ function getOrCreateHlsSession(channel: Channel): HlsSession {
     lastAccess: Date.now(),
     stopping: false,
     loopRunning: false,
+    releaseSlot,
   };
   hlsSessions.set(channel.id, session);
-  console.log(`[hls] ${channel.name}: session created at ${dir}`);
+  hlsLog.info({ channel: channel.name, dir }, "session created");
   return session;
 }
 
@@ -245,7 +300,10 @@ async function writeConcatFile(
     if (audioIdx != null) {
       params.set("AudioStreamIndex", String(audioIdx));
     } else {
-      console.log(`[${opts.logTag}] ${channel.name}: no '${channel.audioLanguage}' audio track on ${bSlot.title} — using Jellyfin default`);
+      componentLog(opts.logTag).info(
+        { channel: channel.name, language: channel.audioLanguage, title: bSlot.title },
+        "no audio track in the channel language, using Jellyfin default",
+      );
     }
     // Only seek into the first slot (it's already in progress)
     if (i === 0 && plan.offsetSeconds > 0) {
@@ -295,7 +353,10 @@ function advanceCursor(
   state.failedStarts++;
   if (state.failedStarts >= MAX_FAILED_STARTS) {
     state.failedStarts = 0;
-    console.error(`[${logTag}] ${channel.name}: ${plan.slots[0].title} failed to start ${MAX_FAILED_STARTS}x — skipping to next slot`);
+    componentLog(logTag).error(
+      { channel: channel.name, title: plan.slots[0].title, attempts: MAX_FAILED_STARTS },
+      "slot failed to start repeatedly, skipping to next slot",
+    );
     return toMs(plan.slots[0].endTime);
   }
   return plan.contentStartMs;
@@ -305,8 +366,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
   if (session.loopRunning || session.stopping) return;
   session.loopRunning = true;
 
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (!jellyfinUrl || !apiKey) return;
 
   let cursorMs = Date.now();
@@ -322,10 +382,16 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
 
       const concatFile = join(session.dir, "concat.txt");
       await writeConcatFile(channel, plan, concatFile, { jellyfinUrl, apiKey, staticStream: false, logTag: "hls" });
+      // The session may have been stopped (idle cleanup or shutdown) while
+      // the batch was being planned. Don't start an ffmpeg nobody will stop.
+      if (session.stopping) break;
 
       const batchDurationSec = batchCapSeconds(plan);
       const titles = plan.slots.map((s) => s.title).join(" → ");
-      console.log(`[hls] ${channel.name}: batch of ${plan.slots.length} — ${titles} (offset ${plan.offsetSeconds}s, cap ${batchDurationSec}s)`);
+      hlsLog.info(
+        { channel: channel.name, slots: plan.slots.length, titles, offsetSec: plan.offsetSeconds, capSec: batchDurationSec },
+        "starting batch",
+      );
 
       const m3u8Path = join(session.dir, "stream.m3u8");
       const segmentPattern = join(session.dir, "seg_%05d.ts");
@@ -333,27 +399,13 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
       const progress = createProgressParser();
 
       const exitCode = await new Promise<number | null>((resolve) => {
-        const ffmpegArgs = [
-          "-fflags", "+igndts+genpts+discardcorrupt",
-          "-f", "concat",
-          "-safe", "0",
-          "-protocol_whitelist", "file,http,https,tcp,tls",
-          "-probesize", "1048576",
-          "-analyzeduration", "2000000",
-          "-i", concatFile,
-          "-map", "0:v:0",
-          "-map", "0:a:0",
-          ...TRANSCODE_VIDEO_ARGS,
-          ...audioArgs(channel),
-          "-t", String(batchDurationSec),
-          "-output_ts_offset", String(ptsOffset),
-          "-f", "hls",
-          "-hls_time", String(HLS_SEGMENT_TIME),
-          "-hls_list_size", String(HLS_LIST_SIZE),
-          "-hls_flags", "append_list+omit_endlist+program_date_time",
-          "-hls_segment_filename", segmentPattern,
-          m3u8Path,
-        ];
+        const ffmpegArgs = buildFfmpegArgs({
+          concatFile,
+          channel,
+          capSeconds: batchDurationSec,
+          ptsOffset,
+          output: { kind: "hls", m3u8Path, segmentPattern, segmentTime: HLS_SEGMENT_TIME, listSize: HLS_LIST_SIZE },
+        });
 
         const ffmpeg = spawn("ffmpeg", ffmpegArgs, {
           stdio: ["ignore", "pipe", "pipe"],
@@ -377,16 +429,26 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
         });
 
         ffmpeg.on("close", (code) => {
-          if (session.streamId != null) trackStreamEnd(session.streamId, code);
+          // stopHlsSession() sets stopping before it SIGTERMs ffmpeg.
+          if (session.streamId != null) trackStreamEnd(session.streamId, code, { stoppedByUs: session.stopping });
           session.ffmpeg = null;
           session.streamId = null;
           const stderrTail = redactSecrets(Buffer.concat(stderrChunks).toString("utf8").slice(-500));
           if (code !== 0 && code !== null && !session.stopping) {
             const errMsg = `ffmpeg exited ${code} for ${channel.name} (HLS) after ${Math.round(progress.seconds)}s of ${batchDurationSec}s`;
-            console.error(`[hls] ${errMsg}\n[hls] stderr: ${stderrTail}`);
+            hlsLog.error({ channel: channel.name, code, stderr: stderrTail }, errMsg);
             trackError(`${errMsg} — ${stderrTail}`);
           } else {
-            console.log(`[hls] ${channel.name}: ffmpeg exited code=${code} after ${Math.round(progress.seconds)}s of ${batchDurationSec}s\n[hls] stderr tail: ${stderrTail.slice(-200)}`);
+            hlsLog.info(
+              {
+                channel: channel.name,
+                code,
+                producedSec: Math.round(progress.seconds),
+                capSec: batchDurationSec,
+                stderr: stderrTail.slice(-200),
+              },
+              "ffmpeg exited",
+            );
           }
           try { unlinkSync(concatFile); } catch {}
           resolve(code);
@@ -401,7 +463,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
       // next batch. Keep lastAccess fresh so idle cleanup doesn't kill us.
       const waitMs = cursorMs - Date.now();
       if (waitMs > 0 && !session.stopping) {
-        console.log(`[hls] ${channel.name}: batch content ready, waiting ${Math.round(waitMs / 1000)}s until next batch`);
+        hlsLog.info({ channel: channel.name, waitSec: Math.round(waitMs / 1000) }, "batch content ready, waiting until next batch");
         const waitEnd = Date.now() + waitMs;
         while (Date.now() < waitEnd && !session.stopping) {
           session.lastAccess = Date.now();
@@ -410,14 +472,14 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
       }
     }
   } catch (err) {
-    console.error(`[hls] loop error for ${channel.name}:`, err);
+    hlsLog.error({ channel: channel.name, err }, "loop error");
   } finally {
     session.loopRunning = false;
   }
 }
 
 // Debug endpoint — check ffmpeg capabilities
-iptvRouter.get("/debug/ffmpeg", (_req, res) => {
+iptvRouter.get("/debug/ffmpeg", (_req, res, next) => {
   try {
     const version = execSync("ffmpeg -version 2>&1").toString().split("\n")[0];
     const decoders = execSync("ffmpeg -decoders 2>/dev/null").toString();
@@ -427,7 +489,7 @@ iptvRouter.get("/debug/ffmpeg", (_req, res) => {
     const h264Enc = encoders.split("\n").filter(l => /libx264/i.test(l));
     res.json({ version, hevcDecoders: hevcDec, h264Decoders: h264Dec, h264Encoders: h264Enc });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    next(err); // errorMiddleware logs it and returns the generic 500
   }
 });
 
@@ -446,7 +508,7 @@ function findChannel(req: Request, res: Response): Channel | null {
 iptvRouter.get("/channels.m3u", async (req, res) => {
   const channels = getAllChannels();
 
-  const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get("host")}`;
+  const baseUrl = getEnv().BASE_URL || `${req.protocol}://${req.get("host")}`;
 
   let m3u = "#EXTM3U\n\n";
 
@@ -522,30 +584,22 @@ iptvRouter.get("/schedule/:channelId", async (req, res) => {
 // Live preview for the channel editor — runs generateSchedule against an
 // in-progress (unsaved) channel shape. Bypasses the schedule cache so previews
 // don't displace real channels' cached schedules.
-iptvRouter.post("/schedule/preview", async (req, res) => {
+iptvRouter.post("/schedule/preview", async (req, res, next) => {
   const ch = req.body?.channel as Channel | undefined;
   if (!ch || typeof ch !== "object" || !ch.filters) {
     res.status(400).json({ error: "channel with filters required" });
     return;
   }
   // Synthesize a stable id for deterministic shuffle without touching real channels.
-  const previewChannel: Channel = {
-    id: ch.id || "preview",
-    name: ch.name || "preview",
-    number: ch.number || 0,
-    filters: ch.filters,
-    shuffleMode: ch.shuffleMode || "random",
-    streamMode: ch.streamMode || "transcode",
-    audioLanguage: ch.audioLanguage || "eng",
-    audioGainDb: 0,
-    audioNormalize: false,
-    logoUrl: ch.logoUrl,
-  };
+  const previewChannel: Channel = withChannelDefaults(
+    { ...ch, id: ch.id || "preview", name: ch.name || "preview", number: ch.number || 0 },
+    { blankAsMissing: true },
+  );
   try {
     const slots = await generateSchedule(previewChannel);
     res.json({ slots });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    next(err); // errorMiddleware logs it and returns the generic 500
   }
 });
 
@@ -556,14 +610,22 @@ iptvRouter.get("/hls/:channelId/stream.m3u8", async (req, res) => {
   const channel = findChannel(req, res);
   if (!channel) return;
 
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (!jellyfinUrl || !apiKey) {
     res.status(503).json({ error: "Jellyfin not configured" });
     return;
   }
 
+  if (isShuttingDown()) {
+    res.status(503).json({ error: "Server is shutting down" });
+    return;
+  }
+
   const session = getOrCreateHlsSession(channel);
+  if (!session) {
+    sendStreamLimitReached(res, streamLimiter.max);
+    return;
+  }
   session.lastAccess = Date.now();
 
   // Start the ffmpeg loop if not already running
@@ -583,7 +645,7 @@ iptvRouter.get("/hls/:channelId/stream.m3u8", async (req, res) => {
   }
 
   let content = readFileSync(m3u8Path, "utf8");
-  const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get("host")}`;
+  const baseUrl = getEnv().BASE_URL || `${req.protocol}://${req.get("host")}`;
 
   // Rewrite segment paths to absolute URLs
   content = content.replace(/(seg_\d+\.ts)/g, `${baseUrl}/iptv/hls/${channel.id}/$1`);
@@ -663,11 +725,23 @@ const STREAM_MAX_LEAD_MS = 90_000;
 iptvRouter.get("/stream/:channelId", async (req, res) => {
   const channel = findChannel(req, res);
   if (!channel) return;
+  const log = requestLog(res).child({ component: "stream" });
 
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (!jellyfinUrl || !apiKey) {
     res.status(503).json({ error: "Jellyfin not configured" });
+    return;
+  }
+  if (isShuttingDown()) {
+    res.status(503).json({ error: "Server is shutting down" });
+    return;
+  }
+
+  // Take a stream slot before any ffmpeg is spawned; free it once, when the
+  // client goes away or the loop ends.
+  const releaseSlot = streamLimiter.tryAcquire();
+  if (!releaseSlot) {
+    sendStreamLimitReached(res, streamLimiter.max);
     return;
   }
 
@@ -675,7 +749,10 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
   res.setHeader("Transfer-Encoding", "chunked");
 
   let closed = false;
-  req.on("close", () => { closed = true; });
+  req.on("close", () => {
+    closed = true;
+    releaseSlot();
+  });
 
   const streamLoop = async () => {
     let cursorMs = Date.now();
@@ -686,7 +763,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
     // clock, so re-reading the clock per batch would jump PTS backwards.
     let ptsOffset = getPtsOffsetSeconds(channel.id);
 
-    while (!closed && !res.writableEnded) {
+    while (!closed && !res.writableEnded && !isShuttingDown()) {
       const plan = await planBatch(channel, cursorMs);
       if (!plan) {
         await sleep(5000);
@@ -701,6 +778,12 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
         staticStream: channel.streamMode === "copy",
         logTag: "stream",
       });
+      // Shutdown may have started while the batch was being planned. Don't
+      // start an ffmpeg the shutdown hook has already passed over.
+      if (closed || isShuttingDown()) {
+        try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+        break;
+      }
 
       // Cap ffmpeg at the batch's scheduled length so the stream stays in
       // sync with the EPG — without it, transcoding timing differences
@@ -708,35 +791,35 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
       const batchDurationSec = batchCapSeconds(plan);
       const titles = plan.slots.map((s) => s.title).join(" → ");
       const leadSec = Math.round((plan.contentStartMs - Date.now()) / 1000);
-      console.log(`[stream] ${channel.name}: batch of ${plan.slots.length} — ${titles} (offset ${plan.offsetSeconds}s, cap ${batchDurationSec}s, lead ${leadSec}s, pts +${Math.round(ptsOffset)}s)`);
+      log.info(
+        {
+          channel: channel.name,
+          slots: plan.slots.length,
+          titles,
+          offsetSec: plan.offsetSeconds,
+          capSec: batchDurationSec,
+          leadSec,
+          ptsSec: Math.round(ptsOffset),
+        },
+        "starting batch",
+      );
 
       const progress = createProgressParser();
 
       // Stream this batch via ffmpeg concat — gapless transitions between episodes
       const exitCode = await new Promise<number | null>((resolve) => {
-        const ffmpegArgs = [
-          "-fflags", "+igndts+genpts+discardcorrupt",
-          "-f", "concat",
-          "-safe", "0",
-          "-protocol_whitelist", "file,http,https,tcp,tls",
-          "-probesize", "1048576",
-          "-analyzeduration", "2000000",
-          "-i", concatFile,
-          "-map", "0:v:0",
-          "-map", "0:a:0",
-          ...TRANSCODE_VIDEO_ARGS,
-          ...audioArgs(channel),
-          "-t", String(batchDurationSec),
-          "-output_ts_offset", String(ptsOffset),
-          "-f", "mpegts",
-          "-mpegts_flags", "resend_headers",
-          "-flush_packets", "1",
-          "pipe:1",
-        ];
+        const ffmpegArgs = buildFfmpegArgs({
+          concatFile,
+          channel,
+          capSeconds: batchDurationSec,
+          ptsOffset,
+          output: { kind: "mpegts" },
+        });
 
         const ffmpeg = spawn("ffmpeg", ffmpegArgs, {
           stdio: ["ignore", "pipe", "pipe"],
         });
+        streamProcs.add(ffmpeg);
         const streamId = trackStreamStart(channel.id);
         const stderrChunks: Buffer[] = [];
         let stderrLen = 0;
@@ -794,19 +877,30 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
 
         ffmpeg.on("close", (code) => {
           clearInterval(pacer);
-          trackStreamEnd(streamId, code);
+          streamProcs.delete(ffmpeg);
+          // A viewer leaving makes us SIGTERM ffmpeg, which exits non-zero: not a failure.
+          trackStreamEnd(streamId, code, { stoppedByUs: closed || stoppingFfmpeg.has(ffmpeg) });
           req.removeListener("close", onClose);
-          if (code !== 0 && code !== null && !closed) {
+          // A shutdown SIGTERM exits ffmpeg with 255: not a stream failure.
+          if (code !== 0 && code !== null && !closed && !isShuttingDown()) {
             const stderrTail = redactSecrets(Buffer.concat(stderrChunks).toString("utf8").slice(-500));
             const errMsg = `ffmpeg exited ${code} for ${channel.name} after ${Math.round(progress.seconds)}s of ${batchDurationSec}s`;
-            console.error(`[stream] ${errMsg}\n[stream] stderr: ${stderrTail}`);
+            log.error({ channel: channel.name, code, stderr: stderrTail }, errMsg);
             trackError(`${errMsg} — ${stderrTail}`);
           } else if (code === 0 && !closed && progress.seconds < batchDurationSec - 2) {
             // ffmpeg's concat demuxer exits 0 when a later file fails to open,
             // so a short clean exit is the only trace of a mid-batch failure.
             const errLines = redactSecrets(Buffer.concat(stderrChunks).toString("utf8"))
               .split(/[\r\n]+/).filter((l) => /error|failed|invalid/i.test(l)).slice(-3).join("\n");
-            console.warn(`[stream] ${channel.name}: batch ended early (exit 0) after ${Math.round(progress.seconds)}s of ${batchDurationSec}s${errLines ? `\n[stream] ${errLines}` : ""}`);
+            log.warn(
+              {
+                channel: channel.name,
+                producedSec: Math.round(progress.seconds),
+                capSec: batchDurationSec,
+                ...(errLines ? { stderr: errLines } : {}),
+              },
+              "batch ended early (exit 0)",
+            );
           }
           try { unlinkSync(concatFile); } catch {}
           try { rmdirSync(tempDir); } catch {}
@@ -823,16 +917,18 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
       if (progress.seconds > 0) {
         ptsOffset = (ptsOffset + progress.seconds + PTS_BATCH_GAP_SEC) % PTS_WRAP_SEC;
       }
-      if (exitCode !== 0 && !closed) await sleep(2000);
+      if (exitCode !== 0 && !closed && !isShuttingDown()) await sleep(2000);
     }
 
     if (!res.writableEnded) res.end();
   };
 
-  streamLoop().catch((err) => {
-    console.error(`[stream] loop error for ${channel.name}:`, err);
-    if (!res.writableEnded) res.end();
-  });
+  streamLoop()
+    .catch((err) => {
+      log.error({ channel: channel.name, err }, "loop error");
+      if (!res.writableEnded) res.end();
+    })
+    .finally(releaseSlot);
 });
 
 // Format date as XMLTV format: "20260401120000 +0000"

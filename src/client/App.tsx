@@ -1,95 +1,10 @@
-import { useState, useEffect, useRef } from "react";
-import { AUDIO_GAIN_DB_MIN, AUDIO_GAIN_DB_MAX, type Channel, type ChannelFilter, type JellyfinLibrary } from "../shared/types";
-import { c, font, inputStyle, buttonStyle, componentCss } from "./theme";
-import { NowPlaying } from "./components/NowPlaying";
-import { ScheduleGuide } from "./components/ScheduleGuide";
-
-// ── Keyword Parser ──────────────────────────────────────────────
-
-const ITEM_TYPE_WORDS: Record<string, "Movie" | "Episode"> = {
-  movies: "Movie", movie: "Movie", films: "Movie", film: "Movie",
-  shows: "Episode", show: "Episode", tv: "Episode", episodes: "Episode", episode: "Episode", series: "Episode",
-};
-
-function parseKeywords(
-  input: string,
-  knownGenres: string[],
-  knownTags: string[],
-): { name: string; filters: ChannelFilter } {
-  const filters: ChannelFilter = {};
-  const excludeGenres: string[] = [];
-  const excludeTags: string[] = [];
-  const genres: string[] = [];
-  const tags: string[] = [];
-  const itemTypes: ("Movie" | "Episode")[] = [];
-  const titleParts: string[] = [];
-  const nameWords: string[] = [];
-
-  // Lowercase lookup maps
-  const genreMap = new Map(knownGenres.map((g) => [g.toLowerCase(), g]));
-  const tagMap = new Map(knownTags.map((t) => [t.toLowerCase(), t]));
-  // Multi-word genres sorted longest first for greedy matching
-  const multiWordGenres = knownGenres.filter((g) => g.includes(" ")).sort((a, b) => b.length - a.length);
-  const multiWordTags = knownTags.filter((t) => t.includes(" ")).sort((a, b) => b.length - a.length);
-
-  let remaining = input.trim();
-
-  // Pass 1: extract "no X" / "not X" / "exclude X" patterns
-  remaining = remaining.replace(/\b(?:no|not|exclude|without)\s+(\S+(?:\s+\S+)?)/gi, (_, term) => {
-    const lower = term.toLowerCase();
-    if (genreMap.has(lower)) { excludeGenres.push(genreMap.get(lower)!); }
-    else if (tagMap.has(lower)) { excludeTags.push(tagMap.get(lower)!); }
-    else { excludeTags.push(term); }
-    return "";
-  });
-
-  // Pass 2: multi-word genre/tag match (greedy, longest first)
-  for (const g of multiWordGenres) {
-    const re = new RegExp(`\\b${g.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
-    if (re.test(remaining)) {
-      genres.push(g);
-      nameWords.push(g);
-      remaining = remaining.replace(re, "");
-    }
-  }
-  for (const t of multiWordTags) {
-    const re = new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
-    if (re.test(remaining)) {
-      tags.push(t);
-      nameWords.push(t);
-      remaining = remaining.replace(re, "");
-    }
-  }
-
-  // Pass 3: single-word matching
-  const words = remaining.split(/\s+/).filter(Boolean);
-  for (const w of words) {
-    const lower = w.toLowerCase();
-    if (lower === "only") continue;
-    if (ITEM_TYPE_WORDS[lower] && !itemTypes.includes(ITEM_TYPE_WORDS[lower])) {
-      itemTypes.push(ITEM_TYPE_WORDS[lower]);
-    } else if (genreMap.has(lower)) {
-      genres.push(genreMap.get(lower)!);
-      nameWords.push(genreMap.get(lower)!);
-    } else if (tagMap.has(lower)) {
-      tags.push(tagMap.get(lower)!);
-      nameWords.push(tagMap.get(lower)!);
-    } else {
-      titleParts.push(w);
-      nameWords.push(w.charAt(0).toUpperCase() + w.slice(1));
-    }
-  }
-
-  if (genres.length) filters.genres = genres;
-  if (tags.length) filters.tags = tags;
-  if (excludeGenres.length) filters.excludeGenres = excludeGenres;
-  if (excludeTags.length) filters.excludeTags = excludeTags;
-  if (itemTypes.length) filters.itemTypes = itemTypes;
-  if (titleParts.length) filters.titleMatch = titleParts.join(", ");
-
-  const name = nameWords.length > 0 ? nameWords.join(" ") : "New Channel";
-  return { name, filters };
-}
+import { useState, useEffect } from "react";
+import type { Channel } from "../shared/types";
+import { c, font, buttonStyle, componentCss } from "./theme";
+import * as api from "./api";
+import { ChannelList, QuickCreate } from "./components/ChannelList";
+import { ChannelDetail } from "./components/ChannelDetail";
+import { ChannelEditor } from "./components/ChannelEditor";
 
 // ── Helpers ─────────────────────────────────────────────────────
 
@@ -111,6 +26,13 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [status, setStatus] = useState<{ connected: boolean; serverName?: string } | null>(null);
+  // Server message from the last failed save/delete, shown in the editor or
+  // detail view it came from. Tagged with the selection and mode, so it goes
+  // away when either changes.
+  const [actionError, setActionError] = useState<{ key: string; message: string } | null>(null);
+  const actionErrorKey = `${selectedId}:${editing}`;
+  const visibleActionError = actionError?.key === actionErrorKey ? actionError.message : null;
+  const showActionError = (err: unknown) => setActionError({ key: actionErrorKey, message: api.errorMessage(err) });
   const [showSidebar, setShowSidebar] = useState(true);
   const isMobile = useIsMobile();
 
@@ -163,8 +85,7 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
 
   useEffect(() => {
     loadChannels();
-    fetch("/api/jellyfin/status")
-      .then((r) => r.json())
+    api.getJellyfinStatus()
       .then(setStatus)
       .catch(() => setStatus({ connected: false }));
   }, []);
@@ -180,9 +101,8 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
   }, [editing]);
 
   function loadChannels() {
-    fetch("/api/channels")
-      .then((r) => r.json())
-      .then((data) => setChannels(data.channels || []))
+    api.listChannels()
+      .then(setChannels)
       .catch((err) => console.error("Failed to load channels:", err));
   }
 
@@ -192,52 +112,42 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
       name: `Channel ${maxNum + 1}`,
       number: maxNum + 1,
       filters: {},
-      shuffleMode: "random",
+      shuffleMode: "random" as const,
     };
-    const res = await fetch("/api/channels", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setChannels((prev) => [...prev, data.channel]);
-      setSelectedId(data.channel.id);
+    try {
+      const channel = await api.createChannel(body);
+      setChannels((prev) => [...prev, channel]);
+      setSelectedId(channel.id);
       setEditing(true);
+    } catch (err) {
+      showActionError(err);
     }
   }
 
   async function saveChannel(updated: Channel) {
-    const res = await fetch(`/api/channels/${updated.id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: updated.name,
-        number: updated.number,
-        filters: updated.filters,
-        shuffleMode: updated.shuffleMode,
-        streamMode: updated.streamMode,
-        audioLanguage: updated.audioLanguage,
-        audioGainDb: updated.audioGainDb,
-        audioNormalize: updated.audioNormalize,
-        logoUrl: updated.logoUrl,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setChannels((prev) => prev.map((ch) => (ch.id === data.channel.id ? data.channel : ch)));
+    setActionError(null);
+    try {
+      // Send the whole draft so a new setting is saved without listing it here.
+      const { id, ...body } = updated;
+      const channel = await api.updateChannel(id, body);
+      setChannels((prev) => prev.map((ch) => (ch.id === channel.id ? channel : ch)));
       setEditing(false);
+    } catch (err) {
+      showActionError(err);
     }
   }
 
   async function deleteChannel(id: string) {
-    const res = await fetch(`/api/channels/${id}`, { method: "DELETE" });
-    if (res.ok) {
+    setActionError(null);
+    try {
+      await api.deleteChannel(id);
       setChannels((prev) => prev.filter((ch) => ch.id !== id));
       if (selectedId === id) {
         setSelectedId(null);
         setEditing(false);
       }
+    } catch (err) {
+      showActionError(err);
     }
   }
 
@@ -292,47 +202,11 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
               existingCount={channels.length}
             />
           </div>
-          <div style={{ flex: 1, overflowY: "auto" }}>
-            {channels.map((ch) => {
-              const active = selectedId === ch.id;
-              return (
-                <div
-                  key={ch.id}
-                  className={active ? undefined : "vt-row"}
-                  onClick={() => { setSelectedId(ch.id); setEditing(false); if (isMobile) setShowSidebar(false); }}
-                  style={{
-                    padding: "12px 16px", cursor: "pointer",
-                    background: active ? c.surface : "transparent",
-                    borderLeft: active ? `4px solid ${c.accent}` : "4px solid transparent",
-                    borderBottom: `2px solid ${c.border}20`,
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span style={{
-                      color: c.black, fontSize: 12, fontWeight: 800, fontFamily: font,
-                      background: c.yellow, border: `2px solid ${c.border}`,
-                      padding: "1px 6px", minWidth: 28, textAlign: "center",
-                    }}>
-                      {ch.number}
-                    </span>
-                    <span style={{ fontSize: 14, fontWeight: 700 }}>{ch.name}</span>
-                  </div>
-                  <div style={{
-                    fontSize: 11, color: c.textDim, marginTop: 4, marginLeft: 44, fontWeight: 700,
-                    textTransform: "uppercase", letterSpacing: "0.05em",
-                    overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 220,
-                  }}>
-                    {ch.shuffleMode} · {ch.streamMode === "copy" ? "passthrough" : "transcode"} · {summarizeFilters(ch.filters)}
-                  </div>
-                </div>
-              );
-            })}
-            {channels.length === 0 && (
-              <div style={{ padding: 24, color: c.textDim, fontSize: 13, textAlign: "center", fontWeight: 700 }}>
-                No channels yet.
-              </div>
-            )}
-          </div>
+          <ChannelList
+            channels={channels}
+            selectedId={selectedId}
+            onSelect={(id) => { setSelectedId(id); setEditing(false); if (isMobile) setShowSidebar(false); }}
+          />
         </div>
 
         {/* Right panel */}
@@ -355,8 +229,9 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
           {selectedChannel && !editing && (
             <ChannelDetail
               channel={selectedChannel}
-              onEdit={() => setEditing(true)}
+              onEdit={() => { setActionError(null); setEditing(true); }}
               onDelete={() => deleteChannel(selectedChannel.id)}
+              error={visibleActionError}
             />
           )}
           {selectedChannel && editing && (
@@ -365,6 +240,7 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
               channel={selectedChannel}
               onSave={saveChannel}
               onCancel={() => setEditing(false)}
+              error={visibleActionError}
             />
           )}
           {!selectedChannel && (
@@ -378,644 +254,6 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
           )}
         </div>
       </div>
-    </div>
-  );
-}
-
-// ── Quick Create ──────────────────────────────────────────────
-
-function QuickCreate({ onCreated, existingCount }: {
-  onCreated: (ch: Channel) => void;
-  existingCount: number;
-}) {
-  const [input, setInput] = useState("");
-  const [genres, setGenres] = useState<string[]>([]);
-  const [tags, setTags] = useState<string[]>([]);
-  const [preview, setPreview] = useState<{ count: number; parsed: ReturnType<typeof parseKeywords> } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const debounceRef = useRef<ReturnType<typeof setTimeout>>();
-
-  // Fetch genres + tags once
-  useEffect(() => {
-    fetch("/api/jellyfin/genres").then((r) => r.json()).then((d) => setGenres(d.genres || [])).catch(() => {});
-    fetch("/api/jellyfin/tags").then((r) => r.json()).then((d) => setTags(d.tags || [])).catch(() => {});
-  }, []);
-
-  // Debounced preview
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (!input.trim() || genres.length === 0) { setPreview(null); return; }
-    debounceRef.current = setTimeout(async () => {
-      const parsed = parseKeywords(input, genres, tags);
-      if (Object.keys(parsed.filters).length === 0) { setPreview(null); return; }
-      try {
-        const res = await fetch("/api/channels/preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ filters: parsed.filters }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setPreview({ count: data.count, parsed });
-        }
-      } catch {}
-    }, 400);
-  }, [input, genres, tags]);
-
-  async function handleCreate() {
-    if (!preview) return;
-    setLoading(true);
-    const { name, filters } = preview.parsed;
-    const res = await fetch("/api/channels", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        number: existingCount + 1,
-        filters,
-        shuffleMode: "random",
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      onCreated(data.channel);
-      setInput("");
-      setPreview(null);
-    }
-    setLoading(false);
-  }
-
-  function handleBlankCreate() {
-    fetch("/api/channels", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: `Channel ${existingCount + 1}`,
-        number: existingCount + 1,
-        filters: {},
-        shuffleMode: "random",
-      }),
-    })
-      .then((r) => r.json())
-      .then((data) => onCreated(data.channel))
-      .catch(() => {});
-  }
-
-  const filtersText = preview ? formatParsedFilters(preview.parsed.filters) : "";
-
-  return (
-    <div>
-      <div style={{ display: "flex", gap: 6 }}>
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && preview) handleCreate(); }}
-          placeholder="horror no anime movies..."
-          style={{ ...inputStyle, flex: 1, fontSize: 12, padding: "8px 10px" }}
-        />
-        {input.trim() && preview ? (
-          <button
-            onClick={handleCreate}
-            disabled={loading || preview.count === 0}
-            style={{ ...buttonStyle, padding: "8px 12px", fontSize: 11, whiteSpace: "nowrap", opacity: preview.count === 0 ? 0.5 : 1 }}
-          >
-            Create
-          </button>
-        ) : (
-          <button onClick={handleBlankCreate} style={{ ...buttonStyle, padding: "8px 12px", fontSize: 11, whiteSpace: "nowrap" }}>
-            +
-          </button>
-        )}
-      </div>
-      {preview && (
-        <div style={{ marginTop: 6, fontSize: 11, color: c.textDim, fontWeight: 700, lineHeight: 1.4 }}>
-          <span style={{ color: preview.count > 0 ? c.success : c.danger }}>{preview.count} items</span>
-          {filtersText && <span> · {filtersText}</span>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function formatParsedFilters(f: ChannelFilter): string {
-  const parts: string[] = [];
-  if (f.genres?.length) parts.push(f.genres.join(", "));
-  if (f.tags?.length) parts.push(`tags: ${f.tags.join(", ")}`);
-  if (f.excludeGenres?.length) parts.push(`no ${f.excludeGenres.join(", ")}`);
-  if (f.excludeTags?.length) parts.push(`no ${f.excludeTags.join(", ")}`);
-  if (f.itemTypes?.length) parts.push(f.itemTypes.map((t) => t === "Movie" ? "Movies" : "Shows").join(", "));
-  if (f.titleMatch) parts.push(`"${f.titleMatch}"`);
-  return parts.join(" · ");
-}
-
-// ── Channel Detail ──────────────────────────────────────────────
-
-function ChannelDetail({ channel, onEdit, onDelete }: {
-  channel: Channel;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const [confirmDelete, setConfirmDelete] = useState(false);
-
-  return (
-    <div key={channel.id} className="vt-fadein">
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 24 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 28, fontWeight: 800 }}>{channel.name}</h2>
-          <span style={{ color: c.textDim, fontSize: 14, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-            Channel {channel.number} · {channel.shuffleMode} · {channel.streamMode === "copy" ? "passthrough" : "transcode"}
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button onClick={onEdit} style={buttonStyle}>Edit</button>
-          {!confirmDelete ? (
-            <button onClick={() => setConfirmDelete(true)} style={{
-              ...buttonStyle, background: c.surface, color: c.danger,
-              boxShadow: `3px 3px 0px 0px ${c.border}`,
-            }}>
-              Delete
-            </button>
-          ) : (
-            <button onClick={() => { onDelete(); setConfirmDelete(false); }} style={{
-              ...buttonStyle, background: c.danger, color: c.black,
-            }}>
-              Confirm
-            </button>
-          )}
-        </div>
-      </div>
-
-      <Section title="Now Playing">
-        <NowPlaying channelId={channel.id} />
-      </Section>
-
-      <div style={{ display: "flex", gap: 24 }}>
-        <div style={{ flex: 1 }}>
-          <Section title="Filters">
-            <FilterSummary filters={channel.filters} />
-          </Section>
-        </div>
-        <div style={{ flex: 1 }}>
-          <Section title="Settings">
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <DetailRow label="Shuffle" value={channel.shuffleMode} />
-              <DetailRow label="Stream" value={channel.streamMode === "copy" ? "Passthrough" : "Transcode"} />
-              <DetailRow label="Audio" value={channel.audioLanguage || "eng"} />
-              <DetailRow label="Loudness" value={channel.audioNormalize ? "Normalized" : "Off"} />
-              <DetailRow label="Gain" value={formatGain(channel.audioGainDb ?? 0)} />
-            </div>
-          </Section>
-        </div>
-      </div>
-
-      <Section title="48h Schedule">
-        <ScheduleGuide channelId={channel.id} />
-      </Section>
-    </div>
-  );
-}
-
-// ── Channel Editor ──────────────────────────────────────────────
-
-function ChannelEditor({ channel, onSave, onCancel }: {
-  channel: Channel;
-  onSave: (ch: Channel) => void;
-  onCancel: () => void;
-}) {
-  const [name, setName] = useState(channel.name);
-  const [number, setNumber] = useState(channel.number);
-  const [shuffleMode, setShuffleMode] = useState(channel.shuffleMode);
-  const [streamMode, setStreamMode] = useState(channel.streamMode || "transcode");
-  const [audioLanguage, setAudioLanguage] = useState(channel.audioLanguage || "eng");
-  const [audioGainDb, setAudioGainDb] = useState(channel.audioGainDb ?? 0);
-  const [audioNormalize, setAudioNormalize] = useState(channel.audioNormalize ?? false);
-  const [filters, setFilters] = useState<ChannelFilter>(channel.filters);
-
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    onSave({ ...channel, name, number, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, filters });
-  }
-
-  return (
-    <div className="vt-fadein" style={{ display: "flex", gap: 24 }}>
-      {/* Editor form */}
-      <form onSubmit={handleSubmit} style={{ flex: 1 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
-          <h2 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Edit Channel</h2>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" onClick={onCancel} style={{
-              ...buttonStyle, background: c.surface, color: c.text,
-            }}>
-              Cancel
-            </button>
-            <button type="submit" style={{ ...buttonStyle, background: c.accent, color: c.black }}>
-              Save
-            </button>
-          </div>
-        </div>
-
-        <Section title="General">
-          <Field label="Name">
-            <input value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} placeholder="e.g. Cartoon Network" />
-          </Field>
-          <Field label="Channel Number">
-            <input type="number" value={number} onChange={(e) => setNumber(parseInt(e.target.value, 10) || 1)} style={{ ...inputStyle, width: 100 }} min={1} />
-          </Field>
-          <Field label="Shuffle Mode">
-            <div style={{ display: "flex", gap: 8 }}>
-              {(["random", "sequential"] as const).map((mode) => (
-                <button key={mode} type="button" onClick={() => setShuffleMode(mode)} style={{
-                  ...buttonStyle,
-                  background: shuffleMode === mode ? c.accent : c.surface,
-                  color: shuffleMode === mode ? c.black : c.text,
-                  padding: "8px 16px",
-                }}>
-                  {mode}
-                </button>
-              ))}
-            </div>
-          </Field>
-          <Field label="Stream Mode">
-            <div style={{ display: "flex", gap: 8 }}>
-              {([["transcode", "Transcode"], ["copy", "Passthrough"]] as const).map(([mode, label]) => (
-                <button key={mode} type="button" onClick={() => setStreamMode(mode)} style={{
-                  ...buttonStyle,
-                  background: streamMode === mode ? c.accent : c.surface,
-                  color: streamMode === mode ? c.black : c.text,
-                  padding: "8px 16px",
-                }}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
-              {streamMode === "transcode"
-                ? "Normalizes all media to H.264+AAC — smooth transitions between episodes with different formats"
-                : "Passes through original codecs — lower CPU but may glitch if episodes have different codecs/resolutions"}
-            </span>
-          </Field>
-          <Field label="Audio Language">
-            <div style={{ display: "flex", gap: 8 }}>
-              {([["eng", "English"], ["jpn", "Japanese"], ["spa", "Spanish"]] as const).map(([code, label]) => (
-                <button key={code} type="button" onClick={() => setAudioLanguage(code)} style={{
-                  ...buttonStyle,
-                  background: audioLanguage === code ? c.accent : c.surface,
-                  color: audioLanguage === code ? c.black : c.text,
-                  padding: "8px 16px",
-                }}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div style={{ marginTop: 8 }}>
-              <input
-                value={audioLanguage}
-                onChange={(e) => setAudioLanguage(e.target.value.toLowerCase())}
-                style={{ ...inputStyle, width: 120 }}
-                placeholder="ISO 639-2 code"
-              />
-            </div>
-            <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
-              Preferred audio track language (ISO 639-2 code). Falls back to first available track if not found.
-            </span>
-          </Field>
-          <Field label="Loudness Normalization">
-            <div style={{ display: "flex", gap: 8 }}>
-              {([[false, "Off"], [true, "On"]] as const).map(([on, label]) => (
-                <button key={label} type="button" onClick={() => setAudioNormalize(on)} style={{
-                  ...buttonStyle,
-                  background: audioNormalize === on ? c.accent : c.surface,
-                  color: audioNormalize === on ? c.black : c.text,
-                  padding: "8px 16px",
-                }}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
-              Evens out volume between episodes and movies (EBU R128, -16 LUFS). Adds ~3s to tune-in.
-            </span>
-          </Field>
-          <Field label={`Audio Gain: ${formatGain(audioGainDb)}`}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <input
-                type="range"
-                min={AUDIO_GAIN_DB_MIN}
-                max={AUDIO_GAIN_DB_MAX}
-                step={0.5}
-                value={audioGainDb}
-                onChange={(e) => setAudioGainDb(Number(e.target.value))}
-                style={{ flex: 1, accentColor: c.accent }}
-              />
-              <button type="button" onClick={() => setAudioGainDb(0)} style={{
-                ...buttonStyle, background: c.surface, color: c.text, padding: "8px 16px",
-              }}>
-                Reset
-              </button>
-            </div>
-            <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
-              Applied after normalization. Takes effect when a client next tunes in.
-            </span>
-          </Field>
-        </Section>
-
-        <Section title="Content Filters">
-          <p style={{ color: c.textDim, fontSize: 13, marginTop: 0, marginBottom: 16, fontWeight: 700 }}>
-            Define what media this channel pulls from Jellyfin. Leave empty to include everything.
-          </p>
-          <FilterEditor filters={filters} onChange={setFilters} />
-        </Section>
-      </form>
-
-      {/* Schedule preview sidebar */}
-      <div style={{ width: 340, flexShrink: 0 }}>
-        <div data-scroll-container style={{
-          position: "sticky", top: 0,
-          background: c.surface, border: `4px solid ${c.border}`,
-          boxShadow: `6px 6px 0px 0px ${c.border}`, padding: 16,
-          maxHeight: "calc(100vh - 120px)", overflowY: "auto",
-        }}>
-          <h3 style={{
-            margin: "0 0 12px", fontSize: 13, textTransform: "uppercase",
-            letterSpacing: "0.15em", color: c.textDim, fontWeight: 800,
-          }}>
-            48h Schedule Preview
-          </h3>
-          <ScheduleGuide
-            channelId={channel.id}
-            compact
-            previewChannel={{ ...channel, name, number, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, filters }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Filter Editor ───────────────────────────────────────────────
-
-function FilterEditor({ filters, onChange }: {
-  filters: ChannelFilter;
-  onChange: (f: ChannelFilter) => void;
-}) {
-  const [libraries, setLibraries] = useState<JellyfinLibrary[]>([]);
-  const [availableGenres, setAvailableGenres] = useState<string[]>([]);
-
-  useEffect(() => {
-    fetch("/api/jellyfin/libraries")
-      .then((r) => r.json())
-      .then((data) => setLibraries(data.libraries || []))
-      .catch(() => {});
-    fetch("/api/jellyfin/genres")
-      .then((r) => r.json())
-      .then((data) => setAvailableGenres(data.genres || []))
-      .catch(() => {});
-  }, []);
-
-  function updateFilter<K extends keyof ChannelFilter>(key: K, value: ChannelFilter[K]) {
-    onChange({ ...filters, [key]: value });
-  }
-
-  function toggleLibrary(itemId: string) {
-    const current = filters.libraryIds || [];
-    const next = current.includes(itemId)
-      ? current.filter((id) => id !== itemId)
-      : [...current, itemId];
-    updateFilter("libraryIds", next.length > 0 ? next : undefined);
-  }
-
-  function toggleItemType(type: "Movie" | "Episode") {
-    const current = filters.itemTypes || [];
-    const next = current.includes(type)
-      ? current.filter((t) => t !== type)
-      : [...current, type];
-    updateFilter("itemTypes", next.length > 0 ? next : undefined);
-  }
-
-  function toggleGenre(genre: string) {
-    const current = filters.genres || [];
-    const next = current.includes(genre)
-      ? current.filter((g) => g !== genre)
-      : [...current, genre];
-    updateFilter("genres", next.length > 0 ? next : undefined);
-  }
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <Field label="Libraries">
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {libraries.map((lib) => {
-            const selected = (filters.libraryIds || []).includes(lib.ItemId);
-            return (
-              <button key={lib.ItemId} type="button" onClick={() => toggleLibrary(lib.ItemId)} style={{
-                ...buttonStyle, padding: "6px 14px", fontSize: 12,
-                background: selected ? c.accent : c.surface,
-                color: selected ? c.black : c.text,
-              }}>
-                {lib.Name}
-              </button>
-            );
-          })}
-          {libraries.length === 0 && (
-            <span style={{ color: c.textDim, fontSize: 13, fontWeight: 700 }}>
-              No libraries — check Jellyfin connection
-            </span>
-          )}
-        </div>
-        <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700, textTransform: "uppercase" }}>
-          {filters.libraryIds?.length ? `${filters.libraryIds.length} selected` : "All libraries"}
-        </span>
-      </Field>
-
-      <Field label="Item Types">
-        <div style={{ display: "flex", gap: 8 }}>
-          {(["Movie", "Episode"] as const).map((type) => {
-            const selected = (filters.itemTypes || []).includes(type);
-            return (
-              <button key={type} type="button" onClick={() => toggleItemType(type)} style={{
-                ...buttonStyle, padding: "6px 14px", fontSize: 12,
-                background: selected ? c.accent : c.surface,
-                color: selected ? c.black : c.text,
-              }}>
-                {type === "Episode" ? "TV Episodes" : "Movies"}
-              </button>
-            );
-          })}
-        </div>
-        <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700, textTransform: "uppercase" }}>
-          {filters.itemTypes?.length ? filters.itemTypes.join(", ") : "All types"}
-        </span>
-      </Field>
-
-      <Field label="Genres">
-        <GenrePicker
-          availableGenres={availableGenres}
-          selectedGenres={filters.genres || []}
-          onToggle={toggleGenre}
-        />
-      </Field>
-
-      <Field label="Tags">
-        <TagInput
-          values={filters.tags || []}
-          onChange={(v) => updateFilter("tags", v.length > 0 ? v : undefined)}
-          placeholder="Type a tag and press Enter"
-        />
-      </Field>
-
-      <Field label="Exclude Genres">
-        <TagInput
-          values={filters.excludeGenres || []}
-          onChange={(v) => updateFilter("excludeGenres", v.length > 0 ? v : undefined)}
-          placeholder="e.g. Animation"
-        />
-      </Field>
-
-      <Field label="Exclude Tags">
-        <TagInput
-          values={filters.excludeTags || []}
-          onChange={(v) => updateFilter("excludeTags", v.length > 0 ? v : undefined)}
-          placeholder="e.g. anime, adult animation"
-        />
-      </Field>
-
-      <Field label="Title Match">
-        <input
-          value={filters.titleMatch || ""}
-          onChange={(e) => updateFilter("titleMatch", e.target.value || undefined)}
-          style={inputStyle}
-          placeholder="e.g. Scream, Scary Movie, Tucker and Dale"
-        />
-      </Field>
-    </div>
-  );
-}
-
-// ── Genre Picker ───────────────────────────────────────────────
-
-function GenrePicker({ availableGenres, selectedGenres, onToggle }: {
-  availableGenres: string[];
-  selectedGenres: string[];
-  onToggle: (genre: string) => void;
-}) {
-  const [customInput, setCustomInput] = useState("");
-
-  function handleCustomKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      const trimmed = customInput.trim();
-      if (trimmed && !selectedGenres.includes(trimmed)) {
-        onToggle(trimmed);
-      }
-      setCustomInput("");
-    }
-  }
-
-  return (
-    <div>
-      {/* Selected genres */}
-      {selectedGenres.length > 0 && (
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-          {selectedGenres.map((genre) => (
-            <span key={genre} style={{
-              display: "inline-flex", alignItems: "center", gap: 4,
-              background: c.accent, color: c.black, padding: "2px 10px",
-              border: `2px solid ${c.border}`, fontSize: 12, fontWeight: 800,
-              fontFamily: font, textTransform: "uppercase",
-            }}>
-              {genre}
-              <span onClick={() => onToggle(genre)} style={{ cursor: "pointer", opacity: 0.7, marginLeft: 2, fontSize: 14 }}>x</span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {/* Available genres grid */}
-      {availableGenres.length > 0 && (
-        <div style={{
-          display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 8,
-          maxHeight: 120, overflowY: "auto", padding: 4,
-          background: c.bg, border: `2px solid ${c.border}30`,
-        }}>
-          {availableGenres.map((genre) => {
-            const selected = selectedGenres.includes(genre);
-            return (
-              <button key={genre} type="button" onClick={() => onToggle(genre)} style={{
-                background: selected ? c.accent : "transparent",
-                color: selected ? c.black : c.textDim,
-                border: `1px solid ${selected ? c.accent : c.border}40`,
-                padding: "3px 10px", fontSize: 11, fontWeight: 700,
-                fontFamily: font, cursor: "pointer", borderRadius: 0,
-                transition: "all 0.1s",
-              }}>
-                {genre}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Custom genre input */}
-      <input
-        value={customInput}
-        onChange={(e) => setCustomInput(e.target.value)}
-        onKeyDown={handleCustomKeyDown}
-        style={{ ...inputStyle, fontSize: 12 }}
-        placeholder="Or type a custom genre and press Enter"
-      />
-    </div>
-  );
-}
-
-// ── Tag Input ───────────────────────────────────────────────────
-
-function TagInput({ values, onChange, placeholder }: {
-  values: string[];
-  onChange: (v: string[]) => void;
-  placeholder: string;
-}) {
-  const [input, setInput] = useState("");
-
-  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      const trimmed = input.trim();
-      if (trimmed && !values.includes(trimmed)) {
-        onChange([...values, trimmed]);
-      }
-      setInput("");
-    }
-    if (e.key === "Backspace" && input === "" && values.length > 0) {
-      onChange(values.slice(0, -1));
-    }
-  }
-
-  function removeTag(tag: string) {
-    onChange(values.filter((v) => v !== tag));
-  }
-
-  return (
-    <div>
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: values.length > 0 ? 8 : 0 }}>
-        {values.map((tag) => (
-          <span key={tag} style={{
-            display: "inline-flex", alignItems: "center", gap: 4,
-            background: c.accent, color: c.black, padding: "2px 10px",
-            border: `2px solid ${c.border}`, fontSize: 12, fontWeight: 800,
-            fontFamily: font, textTransform: "uppercase",
-          }}>
-            {tag}
-            <span onClick={() => removeTag(tag)} style={{ cursor: "pointer", opacity: 0.7, marginLeft: 2, fontSize: 14 }}>x</span>
-          </span>
-        ))}
-      </div>
-      <input
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={handleKeyDown}
-        style={inputStyle}
-        placeholder={values.length === 0 ? placeholder : "Add another..."}
-      />
     </div>
   );
 }
@@ -1035,79 +273,4 @@ function StatusPill({ status }: { status: { connected: boolean; serverName?: str
       <span style={{ color: connected ? c.text : c.danger, fontWeight: 700 }}>{label}</span>
     </div>
   );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div style={{ marginBottom: 24 }}>
-      <h3 style={{
-        margin: "0 0 12px", fontSize: 13, textTransform: "uppercase",
-        letterSpacing: "0.15em", color: c.textDim, fontWeight: 800,
-      }}>
-        {title}
-      </h3>
-      <div style={{
-        background: c.surface, border: `4px solid ${c.border}`, borderRadius: 0,
-        padding: 20, boxShadow: `6px 6px 0px 0px ${c.border}`,
-      }}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div style={{ marginBottom: 16 }}>
-      <label style={{
-        display: "block", fontSize: 12, color: c.textDim, marginBottom: 6,
-        fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.1em",
-      }}>{label}</label>
-      {children}
-    </div>
-  );
-}
-
-function formatGain(db: number): string {
-  return db === 0 ? "0 dB" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
-}
-
-function DetailRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-      <span style={{ color: c.textDim, fontWeight: 700, textTransform: "uppercase", fontSize: 11, letterSpacing: "0.05em" }}>{label}</span>
-      <span style={{ fontWeight: 800 }}>{value}</span>
-    </div>
-  );
-}
-
-function FilterSummary({ filters }: { filters: ChannelFilter }) {
-  const parts: string[] = [];
-  if (filters.libraryIds?.length) parts.push(`${filters.libraryIds.length} libraries`);
-  if (filters.itemTypes?.length) parts.push(filters.itemTypes.join(", "));
-  if (filters.genres?.length) parts.push(`Genres: ${filters.genres.join(", ")}`);
-  if (filters.tags?.length) parts.push(`Tags: ${filters.tags.join(", ")}`);
-  if (filters.excludeGenres?.length) parts.push(`Exclude genres: ${filters.excludeGenres.join(", ")}`);
-  if (filters.excludeTags?.length) parts.push(`Exclude tags: ${filters.excludeTags.join(", ")}`);
-  if (filters.titleMatch) parts.push(`Title: "${filters.titleMatch}"`);
-
-  if (parts.length === 0) {
-    return <span style={{ color: c.textDim, fontSize: 14, fontWeight: 700 }}>No filters — all media included</span>;
-  }
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {parts.map((p, i) => (
-        <span key={i} style={{ fontSize: 14, fontWeight: 700 }}>{p}</span>
-      ))}
-    </div>
-  );
-}
-
-function summarizeFilters(filters: ChannelFilter): string {
-  const parts: string[] = [];
-  if (filters.genres?.length) parts.push(filters.genres.slice(0, 2).join(", "));
-  if (filters.itemTypes?.length) parts.push(filters.itemTypes.join("/"));
-  if (filters.titleMatch) parts.push(`"${filters.titleMatch}"`);
-  return parts.length > 0 ? parts.join(" · ") : "no filters";
 }

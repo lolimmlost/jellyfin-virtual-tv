@@ -157,7 +157,7 @@ The right-hand pane shows a live 48-hour schedule preview that rebuilds (with a 
 - **Shuffle Mode** — Random (different order daily) or Sequential (plays in series order)
 - **Stream Mode** — Transcode (normalizes to H.264+AAC for mixed-codec libraries) or Passthrough (original codecs)
 - **Audio Language** — Preferred audio track language per channel (e.g., Japanese for anime channels)
-- **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply the next time a client tunes in
+- **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply on the next tune-in — see *Audio settings change doesn't take effect* below
 
 After creating channels, run **Refresh Channels** then **Refresh Guide** in Jellyfin to see them in Live TV.
 
@@ -193,12 +193,38 @@ CI runs typecheck, tests and the production build on every pull request.
 
 ## API Endpoints
 
+### Errors
+
+Every `/api` error is JSON with one shape:
+
+```json
+{ "code": "conflict", "message": "Channel number 5 is already taken", "details": {} }
+```
+
+| Status | `code` | When |
+|--------|--------|------|
+| 400 | `validation` | Bad input, including a body that isn't valid JSON |
+| 404 | `not_found` | Unknown channel or unknown `/api` path |
+| 409 | `conflict` | Channel number already taken |
+| 413 | `payload_too_large` | Request body too large |
+| 502 | `upstream` | A Jellyfin request failed (`details.status` holds Jellyfin's status when it answered) |
+| 503 | `not_configured` | `JELLYFIN_URL` / `JELLYFIN_API_KEY` not set |
+| 500 | `internal` | Anything else. The message is always `Internal error`; the cause is only in the server log |
+
+`message` is safe to show to a user; `details` is optional. Server code throws
+`AppError` (or the `validation`, `notFound`, `conflict`, `upstream` helpers in
+`src/server/errors.ts`) and one error handler writes the response. The UI calls
+the API only through `apiFetch` in `src/client/api.ts`, which throws an
+`ApiError { status, code, message }`. `GET /api/jellyfin/status` still answers
+200 with `{ connected: false, error }` when Jellyfin is unreachable.
+
 ### System
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /health` | `{status, version, builtAt}` — used by Docker HEALTHCHECK and bug reports |
+| `GET /health` | `{status, version, builtAt, db, migrations: {current, latest, pending}}`. `status` is `ok`, or `degraded` with HTTP 503 when the database check fails or migrations are pending. Used by the Docker HEALTHCHECK; never calls Jellyfin |
 | `GET /health/detailed` | Channel counts, schedule cache age, stream stats, Jellyfin reachability |
+| `GET /api/server-info` | `{version, builtAt, apiVersion, features: {audioNormalize, audioGain, hls}}` — for clients to check what this server supports |
 | `GET /iptv/debug/ffmpeg` | FFmpeg version and codec capabilities (debug) |
 
 ### IPTV
@@ -235,6 +261,14 @@ CI runs typecheck, tests and the production build on every pull request.
 | `GET /api/jellyfin/tags` | List all tags |
 | `GET /api/jellyfin/items` | Query items |
 
+### Limits
+
+The app is LAN-only, so Cloudflare's edge rate limiting doesn't apply. These in-app limits are the backstop.
+
+- **Concurrent streams:** each `/iptv/stream` connection and each HLS channel session runs its own ffmpeg (libx264). `MAX_CONCURRENT_STREAMS` caps how many run at once (default `0`, unlimited). An HLS session holds one slot per channel however many clients watch it, until it goes idle. When the cap is reached, a new stream gets `503` with `Retry-After: 30` and `{"code":"stream_limit", ...}`.
+- **`/api` rate limit:** 300 requests per minute per client IP, and 30 per minute for `POST /api/channels/preview` (each preview asks Jellyfin for up to `CHANNEL_ITEM_LIMIT` items). Over the limit, the response is `429` with `{"code":"rate_limited", ...}` and the standard `RateLimit` / `RateLimit-Policy` / `Retry-After` headers. `/iptv` (players poll segments constantly) and `/health` aren't rate-limited.
+- Behind a reverse proxy, every client may share the proxy's IP for the `/api` limit, because the app doesn't trust `X-Forwarded-For`.
+
 ## Environment Variables
 
 ### Runtime
@@ -248,9 +282,15 @@ CI runs typecheck, tests and the production build on every pull request.
 | `CHANNEL_ITEM_LIMIT` | No | `5000` | Max items per channel pool (random shuffle draws from this pool) |
 | `DB_PATH` | No | `./data/virtual-tv.db` | SQLite database path. The Docker image volumes `/app/data` so channels persist across redeploys |
 | `SCHEDULE_TZ` | No | `America/Los_Angeles` | IANA timezone that controls schedule day boundaries |
+| `MAX_CONCURRENT_STREAMS` | No | `0` (unlimited) | Most ffmpeg streams (`/iptv/stream` connections plus HLS channel sessions) that may run at once. Must be a whole number; anything else stops the server at startup. See [Limits](#limits) |
+| `BACKUP_DIR` | No | `<DB_PATH folder>/backups` | Where the daily database snapshot is written (`virtual-tv-YYYY-MM-DD.db`, UTC date) |
+| `BACKUP_KEEP` | No | `14` | How many daily snapshots to keep, oldest deleted first. `0` turns snapshots off |
 | `CORS_ORIGIN` | No | *(none)* | Comma-separated origins allowed to call the API and streams from a browser on another origin (e.g. a dashboard). Unset means same-origin only. Jellyfin and IPTV players don't need it. `*` allows every origin |
-| `NODE_ENV` | No | — | Set to `production` for static file serving |
+| `NODE_ENV` | No | — | Set to `production` for static file serving. Also switches logs to one JSON object per line; anything else gives readable, colored logs (needs the `pino-pretty` dev dependency) |
+| `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. `debug` adds HLS playlist and segment requests. An unknown value logs a warning and falls back to `info` |
 | `SOURCE_COMMIT` | No | — | Read at startup as the version reported by `/health`. Coolify sets this automatically |
+
+Every response carries an `X-Request-Id` header (the caller's own, if it sends one made of letters, digits, `.`, `_`, `:` or `-`, up to 128 characters), and that request's log lines carry the same id as `reqId`. Logged strings and `api_key` fields are scrubbed to `***`.
 
 ### Build-time (Docker)
 
@@ -305,7 +345,7 @@ The most common cause is a misconfigured `BASE_URL`. Check what the M3U actually
 curl http://your-host:3336/iptv/channels.m3u | head
 ```
 
-If the URL after each `#EXTINF` line doesn't start with `http://your-host:3336/...`, your `BASE_URL` env var isn't a real URL. Builds from `c159e6b` onwards log a `WARNING: BASE_URL is not a valid URL …` line at startup when this happens — check `docker logs <container>` for it. Set `BASE_URL` explicitly in your env (or Coolify's Environment Variables UI) to fix.
+If the URL after each `#EXTINF` line doesn't start with `http://your-host:3336/...`, your `BASE_URL` env var isn't a real URL. Builds from `c159e6b` onwards log a warning at startup when this happens: look for `"msg":"BASE_URL is not a valid URL …"` (with the bad value in `baseUrl`) in `docker logs <container>`. Set `BASE_URL` explicitly in your env (or Coolify's Environment Variables UI) to fix.
 
 ### Stale EPG / Guide shows wrong content
 
@@ -362,6 +402,16 @@ Seen with Jellyfin server 12.4 + iOS app 1.8.0: playback starts, then the app dr
 - For anime, use "Animation" — Jellyfin has no "Anime" genre.
 - Multiple genres use OR logic (matches any), not AND.
 
+### Audio settings change doesn't take effect
+
+Loudness normalization, audio gain and audio language are read once, when a client tunes in, and kept for that whole connection — a stream that's already playing won't change. After saving:
+
+1. Stop playback, then start the channel again (or switch to another channel and back).
+2. You don't need to refresh the tuner or the guide in Jellyfin — settings aren't part of the M3U or EPG.
+3. If the M3U tuner in Jellyfin has **Allow stream sharing** on and someone else is still watching the channel, your re-tune joins their running stream and keeps the old settings until everyone leaves the channel.
+
+With normalization on, expect about 3 extra seconds before the picture starts.
+
 ### Video freezes at episode boundaries
 
 Set the channel's stream mode to **Transcode** (the default). Passthrough (`copy`) mode requires all files in the channel to have identical codecs, resolution, and audio format. Mixed-codec libraries need transcoding for seamless playback.
@@ -376,10 +426,11 @@ Jellyfin caches codec probe results per channel. If you changed the stream pipel
 
 Each channel has an **Audio Language** setting (default: English). For anime channels, set this to Japanese (`jpn`). The setting uses ISO 639-2 language codes; common aliases (`en`/`eng`/`english`, `ja`/`jpn`/`japanese`, `es`/`spa`/`spanish`, `fr`/`fre`/`fra`/`french`, `de`/`ger`/`deu`/`german`) are all accepted.
 
-The server resolves the matching `AudioStreamIndex` per item by inspecting Jellyfin's `MediaSources[0].MediaStreams`. If a file has no audio track tagged with the requested language, the server falls through to Jellyfin's default selection and logs:
+The server resolves the matching `AudioStreamIndex` per item by inspecting Jellyfin's `MediaSources[0].MediaStreams`. If a file has no audio track tagged with the requested language, the server falls through to Jellyfin's default selection and logs (one JSON line, shown here wrapped):
 
 ```
-[stream] <ChannelName>: no '<lang>' audio track on <Title> — using Jellyfin default
+{"level":30,"component":"stream","channel":"<ChannelName>","language":"<lang>","title":"<Title>",
+ "msg":"no audio track in the channel language, using Jellyfin default"}
 ```
 
 If you see that line for files you expect to be in English, the source file isn't language-tagged — fix the metadata in Jellyfin (or run `mediainfo` to confirm) and the next batch will pick it up.
@@ -392,9 +443,11 @@ The fix re-encodes audio uniformly to AAC LC stereo at every batch boundary. If 
 
 ### Rolling back a database migration
 
-Schema changes only ever add columns with defaults, so an older build runs fine against a newer database — rolling back the app does not require rolling back the database.
+Schema changes are numbered migrations in `src/server/migrations.ts`, and the database records which one it is on in SQLite's `PRAGMA user_version` (version 1 is the 1.1.0 schema). On start the server runs any newer ones in order, in one transaction, before it serves. If the database is newer than the build (its `user_version` is higher than the build knows), the server refuses to start instead of guessing. To check the version of a stopped database: `sqlite3 virtual-tv.db 'PRAGMA user_version'`.
 
-Before adding columns to a database that already holds channels, the server writes a snapshot next to it: `virtual-tv.db.pre-migration-<timestamp>.bak` (look for `[db] backed up to ...` in the logs). To restore it, stop the container, then replace the database with the snapshot and delete the WAL side files:
+Schema changes only ever add columns with defaults, so an older build runs fine against a newer database — rolling back the app does not require rolling back the database. Rolling back to 1.1.0 or 1.0.0 still works: those builds ignore `user_version`. Rolling forward again from one of them is also fine, since the next start only adds what is missing.
+
+Before a migration changes the schema of a database that already holds channels, the server writes a snapshot next to it: `virtual-tv.db.pre-migration-<timestamp>.bak` (look for a `component: "db"` log line containing `backed up to`; it names the snapshot path). To restore it, stop the container, then replace the database with the snapshot and delete the WAL side files:
 
 ```bash
 cd /path/to/data   # the volume mounted at /app/data
@@ -413,9 +466,25 @@ db.transaction(() => {
 })();'
 ```
 
+### Restoring a daily snapshot
+
+The server also writes one snapshot a day into `BACKUP_DIR` (by default `backups/` next to the database, so `/app/data/backups` in the container): `virtual-tv-YYYY-MM-DD.db`, named by the UTC date. It writes one at startup unless today's already exists, then checks again every 24 hours, and keeps the newest `BACKUP_KEEP` (14 by default). Look for `[backup] wrote ...` in the logs. These snapshots stay on the same volume as the database, so they cover a bad edit or delete, not a lost disk.
+
+To restore one, use the same steps as above with the snapshot in place of the pre-migration file: stop the container, then
+
+```bash
+cd /path/to/data   # the volume mounted at /app/data
+mv virtual-tv.db virtual-tv.db.broken
+cp backups/virtual-tv-<YYYY-MM-DD>.db virtual-tv.db
+rm -f virtual-tv.db-wal virtual-tv.db-shm
+```
+
+Start the container again. Restoring discards channel edits made since that snapshot. A snapshot from an older build is fine: missing columns are added on start, after the usual pre-migration backup.
+
 ## Contributing
 
-Contributions are welcome — bug reports, fixes, and features alike. Issues labelled [`good first issue`](https://github.com/lolimmlost/jellyfin-virtual-tv/labels/good%20first%20issue) and [`help wanted`](https://github.com/lolimmlost/jellyfin-virtual-tv/labels/help%20wanted) are a good place to start. For a pull request: keep it focused on one change, run `npm run typecheck && npm test`, add a test when you touch a pure module (`src/shared/schedule-core.ts`, `src/server/ffmpeg-filters.ts`, `src/server/channel-validation.ts`), and add a line under *Unreleased* in `CHANGELOG.md`. For anything touching the stream pipeline, say how you tested playback (`dev/e2e-stream.sh`, a real player, or both).
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and what a pull request needs (the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) walks through it), and the [Code of Conduct](CODE_OF_CONDUCT.md).
+Report security problems privately as described in [SECURITY.md](SECURITY.md), never as a public issue. Agents working in the repo start from [CLAUDE.md](CLAUDE.md).
 
 ## License
 

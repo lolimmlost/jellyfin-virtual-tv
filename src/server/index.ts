@@ -1,28 +1,33 @@
+import "./check-env.js"; // must stay first: validates env before db.ts opens the database
+// Must stay second: starts Sentry (only when SENTRY_DSN is set).
+import { addSentryErrorHandler, sentryServerInfo } from "./instrument.js";
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readFileSync } from "fs";
-import { corsMiddleware, parseCorsOrigins } from "./cors.js";
-import "./db.js"; // Initialize database on startup
+import { corsMiddleware } from "./cors.js";
+import db from "./db.js"; // Initializes and migrates the database on startup
+import { getEnv } from "./env.js";
+import { pendingMigrations } from "./migrations.js";
+import { buildHealth, buildServerInfo } from "./health.js";
+import { scheduleBackups } from "./backup.js";
 import { jellyfinRouter } from "./routes/jellyfin.js";
 import { iptvRouter } from "./routes/iptv.js";
 import { channelRouter } from "./routes/channels.js";
 import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.js";
 import { getStreamStats } from "./runtime-stats.js";
+import { logger, requestLogger } from "./logger.js";
+import { errorMiddleware, notFound } from "./errors.js";
+import { shutdown, isShuttingDown } from "./shutdown.js";
+import { createApiRateLimiter, createPreviewRateLimiter } from "./limits.js";
 
-// Warn about missing Jellyfin config at startup
-if (!process.env.JELLYFIN_URL || !process.env.JELLYFIN_API_KEY) {
-  console.warn("WARNING: JELLYFIN_URL and/or JELLYFIN_API_KEY not set. Jellyfin features will be unavailable.");
-}
+const shutdownLog = logger.child({ component: "shutdown" });
 
-// Validate BASE_URL — it gets baked into M3U stream URLs, so a malformed value
-// silently breaks Jellyfin's tuner integration. If it doesn't look like
-// scheme://host, drop it so the IPTV routes fall back to per-request detection
-// and log a loud warning rather than serving broken URLs.
-if (process.env.BASE_URL && !/^https?:\/\/[^\s/]+/i.test(process.env.BASE_URL)) {
-  console.warn(`WARNING: BASE_URL is not a valid URL (got: "${process.env.BASE_URL}"). Ignoring it and falling back to request-based detection. Set BASE_URL to something like "http://your-host:3336".`);
-  delete process.env.BASE_URL;
-}
+const healthLog = logger.child({ component: "health" });
+
+// Missing Jellyfin settings and a malformed BASE_URL are warned about at
+// startup (check-env.ts logs getEnv()'s warnings). A malformed BASE_URL is
+// treated as unset, so the IPTV routes fall back to per-request detection.
 
 // Resolve the running version. Priority:
 //   1. SOURCE_COMMIT env (Coolify exposes this automatically at runtime)
@@ -44,21 +49,31 @@ const versionInfo: { version: string; builtAt: string } = (() => {
     } catch {}
     return {};
   })();
-  const sourceCommit = process.env.SOURCE_COMMIT;
+  const sourceCommit = getEnv().SOURCE_COMMIT;
   const version = sourceCommit ? sourceCommit.slice(0, 7) : (fromFile.version || "unknown");
   const builtAt = fromFile.builtAt || "unknown";
   return { version, builtAt };
 })();
 
 const app = express();
-const PORT = parseInt(process.env.PORT || "3000", 10);
+const { PORT, CORS_ORIGIN } = getEnv();
 
-app.use(corsMiddleware(parseCorsOrigins(process.env.CORS_ORIGIN)));
+app.use(requestLogger());
+// No CORS headers unless CORS_ORIGIN lists the origin (GHSA-6pvf-7fpc-fr2w).
+app.use(corsMiddleware([...(CORS_ORIGIN ?? [])]));
 app.use(express.json());
 
-// Health check (simple — used by Docker HEALTHCHECK)
+// Health check — used by Docker HEALTHCHECK. Database and schema only, never
+// Jellyfin: Jellyfin being down must not restart this container. 503 when degraded.
 app.get("/health", (_req, res) => {
-  res.json({ status: "ok", ...versionInfo });
+  const health = buildHealth({
+    ...versionInfo,
+    dbCheck: () => {
+      db.prepare("SELECT 1").get();
+    },
+    migrations: () => pendingMigrations(db),
+  });
+  res.status(health.status === "ok" ? 200 : 503).json(health);
 });
 
 // Detailed health — used by auto-polish runner and diagnostics
@@ -76,14 +91,13 @@ app.get("/health/detailed", async (_req, res) => {
         emptyChannels.push(ch.name);
       }
     } catch (err) {
-      console.warn(`[health] schedule check failed for ${ch.name}:`, err instanceof Error ? err.message : err);
+      healthLog.warn({ channel: ch.name, error: err instanceof Error ? err.message : String(err) }, "schedule check failed");
       emptyChannels.push(ch.name);
     }
   }
 
   let jellyfin = { reachable: false, serverName: "" };
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (jellyfinUrl && apiKey) {
     try {
       const resp = await fetch(`${jellyfinUrl}/System/Info`, {
@@ -95,7 +109,7 @@ app.get("/health/detailed", async (_req, res) => {
         jellyfin = { reachable: true, serverName: info.ServerName || "" };
       }
     } catch (err) {
-      console.warn("[health] Jellyfin unreachable:", err instanceof Error ? err.message : err);
+      healthLog.warn({ error: err instanceof Error ? err.message : String(err) }, "Jellyfin unreachable");
     }
   }
 
@@ -111,20 +125,61 @@ app.get("/health/detailed", async (_req, res) => {
   });
 });
 
-// API routes
+// API routes, rate-limited per IP (not /iptv or /health; see limits.ts).
+// server-info: version, apiVersion and features (#22), plus the browser
+// Sentry DSN when one is configured (#26).
+app.get("/api/server-info", (_req, res) => {
+  res.json({ ...buildServerInfo(versionInfo), ...sentryServerInfo() });
+});
+app.post("/api/channels/preview", createPreviewRateLimiter());
+app.use("/api", createApiRateLimiter());
 app.use("/api/jellyfin", jellyfinRouter);
 app.use("/api/channels", channelRouter);
+// Unknown /api paths get a 404 envelope instead of falling through to the SPA.
+app.use("/api", (_req, _res, next) => next(notFound("API route not found")));
 
 // IPTV endpoints (M3U + XMLTV + streams)
 app.use("/iptv", iptvRouter);
 
 // Serve React frontend in production
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Vite builds hidden source maps for Sentry (#33). Keep them off the web.
+app.use((req, res, next) => (req.path.endsWith(".map") ? res.status(404).end() : next()));
 app.use(express.static(path.join(__dirname, "../client")));
 app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "../client/index.html"));
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Virtual TV server running on port ${PORT}`);
+// Daily snapshot on the data volume (BACKUP_DIR, BACKUP_KEEP). A failed
+// snapshot only logs.
+const { BACKUP_DIR, BACKUP_KEEP } = getEnv();
+scheduleBackups(db, { dir: BACKUP_DIR, keep: BACKUP_KEEP });
+
+// Reports 5xx route errors to Sentry (4xx AppErrors are skipped), then passes
+// them on. Must come after every route and before errorMiddleware.
+addSentryErrorHandler(app);
+
+// Central error handler: must come after every router. Turns AppError into
+// { code, message, details } and anything else into a generic 500.
+app.use(errorMiddleware);
+
+const server = app.listen(PORT, "0.0.0.0", () => {
+  logger.info({ port: PORT }, "Virtual TV server running");
 });
+
+// Graceful shutdown. Docker sends SIGTERM on every redeploy and SIGKILL 10s
+// later; Ctrl+C in dev sends SIGINT. Stop taking new connections, run the
+// shutdown hooks (ffmpeg, HLS temp folders, SQLite) within their 8s deadline,
+// then exit. server.close() isn't awaited: an open /stream response only ends
+// once the hooks have stopped its ffmpeg.
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    if (isShuttingDown()) {
+      shutdownLog.info(`${signal} received again, already shutting down`);
+      return;
+    }
+    shutdownLog.info(`${signal} received, stopping (pid ${process.pid})`);
+    server.close();
+    shutdown(signal).then(() => process.exit(0));
+  });
+}
