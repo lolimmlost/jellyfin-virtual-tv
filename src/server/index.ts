@@ -1,4 +1,6 @@
 import "./check-env.js"; // must stay first: validates env before db.ts opens the database
+// Must stay second: starts Sentry (only when SENTRY_DSN is set).
+import { addSentryErrorHandler, sentryServerInfo } from "./instrument.js";
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -122,9 +124,11 @@ app.get("/health/detailed", async (_req, res) => {
   });
 });
 
-// API routes, rate-limited per IP (not /iptv or /health; see limits.ts)
+// API routes, rate-limited per IP (not /iptv or /health; see limits.ts).
+// server-info: version, apiVersion and features (#22), plus the browser
+// Sentry DSN when one is configured (#26).
 app.get("/api/server-info", (_req, res) => {
-  res.json(buildServerInfo(versionInfo));
+  res.json({ ...buildServerInfo(versionInfo), ...sentryServerInfo() });
 });
 app.post("/api/channels/preview", createPreviewRateLimiter());
 app.use("/api", createApiRateLimiter());
@@ -138,10 +142,16 @@ app.use("/iptv", iptvRouter);
 
 // Serve React frontend in production
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Vite builds hidden source maps for Sentry (#33). Keep them off the web.
+app.use((req, res, next) => (req.path.endsWith(".map") ? res.status(404).end() : next()));
 app.use(express.static(path.join(__dirname, "../client")));
 app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "../client/index.html"));
 });
+
+// Reports 5xx route errors to Sentry (4xx AppErrors are skipped), then passes
+// them on. Must come after every route and before errorMiddleware.
+addSentryErrorHandler(app);
 
 // Central error handler: must come after every router. Turns AppError into
 // { code, message, details } and anything else into a generic 500.
