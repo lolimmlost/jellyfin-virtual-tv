@@ -222,8 +222,9 @@ the API only through `apiFetch` in `src/client/api.ts`, which throws an
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /health` | `{status, version, builtAt}` — used by Docker HEALTHCHECK and bug reports |
+| `GET /health` | `{status, version, builtAt, db, migrations: {current, latest, pending}}`. `status` is `ok`, or `degraded` with HTTP 503 when the database check fails or migrations are pending. Used by the Docker HEALTHCHECK; never calls Jellyfin |
 | `GET /health/detailed` | Channel counts, schedule cache age, stream stats, Jellyfin reachability |
+| `GET /api/server-info` | `{version, builtAt, apiVersion, features: {audioNormalize, audioGain, hls}}` — for clients to check what this server supports |
 | `GET /iptv/debug/ffmpeg` | FFmpeg version and codec capabilities (debug) |
 
 ### IPTV
