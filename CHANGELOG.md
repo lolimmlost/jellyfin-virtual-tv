@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Settings are checked at startup by one schema (`src/server/env.ts`). A set but invalid `PORT`, `SCHEDULE_TZ`, `CHANNEL_ITEM_LIMIT` or `JELLYFIN_URL` now stops the server with an error naming each bad variable; missing Jellyfin settings and a malformed `BASE_URL` still only warn (#18).
+- Database migrations are versioned and tracked in `PRAGMA user_version` (`src/server/migrations.ts`); the server refuses to start on a database newer than the build, and only snapshots before a version that changes the schema (#21).
 
 ### Development
 - CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).
