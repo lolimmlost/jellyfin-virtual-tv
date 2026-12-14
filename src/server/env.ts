@@ -13,7 +13,7 @@ import { z } from "zod";
 //   come from Coolify itself (see CONTEXT.md), so crashing there would take
 //   the app down for a value it can live without.
 // - Anything else that is set but invalid (PORT, SCHEDULE_TZ,
-//   CHANNEL_ITEM_LIMIT, JELLYFIN_URL) throws an EnvError that lists every bad
+//   CHANNEL_ITEM_LIMIT, MAX_CONCURRENT_STREAMS, JELLYFIN_URL) throws an EnvError that lists every bad
 //   variable, and the server exits 1 at startup (see check-env.ts).
 
 export interface Env {
@@ -28,6 +28,8 @@ export interface Env {
   readonly CORS_ORIGIN?: readonly string[];
   readonly SCHEDULE_TZ: string;
   readonly CHANNEL_ITEM_LIMIT: number;
+  /** Most ffmpeg streams (/iptv/stream connections plus HLS sessions) at once. 0 = unlimited. */
+  readonly MAX_CONCURRENT_STREAMS: number;
   readonly SOURCE_COMMIT?: string;
 }
 
@@ -50,6 +52,8 @@ export const DEFAULTS = {
   DB_PATH: path.join(path.dirname(fileURLToPath(import.meta.url)), "../../data/virtual-tv.db"),
   SCHEDULE_TZ: "America/Los_Angeles",
   CHANNEL_ITEM_LIMIT: 5000,
+  // Unlimited until the owner picks a value, so behaviour doesn't change (#25).
+  MAX_CONCURRENT_STREAMS: 0,
 } as const;
 
 function isTimeZone(value: string): boolean {
@@ -82,6 +86,7 @@ const schemas = {
   PORT: wholeNumber(1, 65535),
   SCHEDULE_TZ: z.string().refine(isTimeZone, "must be an IANA time zone, e.g. America/Los_Angeles"),
   CHANNEL_ITEM_LIMIT: wholeNumber(1, Number.MAX_SAFE_INTEGER),
+  MAX_CONCURRENT_STREAMS: wholeNumber(0, Number.MAX_SAFE_INTEGER),
   // Same check as before the schema: scheme://host at the start.
   BASE_URL: z.string().regex(/^https?:\/\/[^\s/]+/i),
 };
@@ -129,6 +134,8 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
   const PORT = parse("PORT", schemas.PORT) ?? DEFAULTS.PORT;
   const SCHEDULE_TZ = parse("SCHEDULE_TZ", schemas.SCHEDULE_TZ) ?? DEFAULTS.SCHEDULE_TZ;
   const CHANNEL_ITEM_LIMIT = parse("CHANNEL_ITEM_LIMIT", schemas.CHANNEL_ITEM_LIMIT) ?? DEFAULTS.CHANNEL_ITEM_LIMIT;
+  const MAX_CONCURRENT_STREAMS =
+    parse("MAX_CONCURRENT_STREAMS", schemas.MAX_CONCURRENT_STREAMS) ?? DEFAULTS.MAX_CONCURRENT_STREAMS;
 
   // Same parsing as parseCorsOrigins in cors.ts: split, trim, drop empties.
   const corsRaw = read("CORS_ORIGIN");
@@ -145,6 +152,7 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
     CORS_ORIGIN: CORS_ORIGIN && Object.freeze(CORS_ORIGIN),
     SCHEDULE_TZ,
     CHANNEL_ITEM_LIMIT,
+    MAX_CONCURRENT_STREAMS,
     SOURCE_COMMIT: read("SOURCE_COMMIT"),
   };
   return { env: Object.freeze(env), warnings };
