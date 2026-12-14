@@ -4,6 +4,7 @@
 
 ### Development
 - CI now also runs a Biome lint ratchet (no file may get more findings than on `main`), a production `npm audit` gate (high and critical), and a gitleaks scan of the full history; Dependabot opens weekly npm and GitHub Actions updates; Node is pinned to 22 (`.nvmrc`, `engines`).
+- Repo docs: `CLAUDE.md`, `SECURITY.md`, `CONTRIBUTING.md` (moved out of the README), a pull request template and a code of conduct (Contributor Covenant 2.1).
 
 ### Removed
 - Unused `fast-xml-parser` dependency (the XMLTV guide is built by hand), which
