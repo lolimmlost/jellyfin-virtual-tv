@@ -5,6 +5,7 @@ import type { Channel, ChannelFilter } from "../shared/types.js";
 import { getEnv } from "./env.js";
 import { logger } from "./logger.js";
 import { migrate } from "./migrations.js";
+import { onShutdown } from "./shutdown.js";
 import { withChannelDefaults } from "../shared/channel-defaults.js";
 
 const log = logger.child({ component: "db" });
@@ -24,6 +25,15 @@ db.pragma("foreign_keys = ON");
 // in PRAGMA user_version; see migrations.ts. Throws (and the server refuses to
 // start) if a migration fails or the database is newer than this build.
 migrate(db, { dbPath: DB_PATH, log: (message) => log.info(message) });
+
+// Registered when this module first loads, which is before every other hook
+// (index.ts imports db.ts first), so it runs last: after streams and HLS
+// sessions are stopped. TRUNCATE folds the WAL back into the main file and
+// empties it, so the next start doesn't have to replay it.
+onShutdown("sqlite", () => {
+  db.pragma("wal_checkpoint(TRUNCATE)");
+  db.close();
+});
 
 export default db;
 
