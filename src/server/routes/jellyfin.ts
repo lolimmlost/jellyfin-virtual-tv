@@ -1,10 +1,10 @@
 import { Router } from "express";
 import type { JellyfinLibrary } from "../../shared/types.js";
+import { getEnv } from "../env.js";
 
 export const jellyfinRouter = Router();
 
-const JELLYFIN_URL = process.env.JELLYFIN_URL;
-const JELLYFIN_API_KEY = process.env.JELLYFIN_API_KEY;
+const { JELLYFIN_URL, JELLYFIN_API_KEY } = getEnv();
 
 const authHeaders = {
   Authorization: `MediaBrowser Token="${JELLYFIN_API_KEY}"`,

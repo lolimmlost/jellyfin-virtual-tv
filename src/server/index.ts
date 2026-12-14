@@ -1,28 +1,20 @@
+import "./check-env.js"; // must stay first: validates env before db.ts opens the database
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readFileSync } from "fs";
-import { corsMiddleware, parseCorsOrigins } from "./cors.js";
+import { corsMiddleware } from "./cors.js";
 import "./db.js"; // Initialize database on startup
+import { getEnv } from "./env.js";
 import { jellyfinRouter } from "./routes/jellyfin.js";
 import { iptvRouter } from "./routes/iptv.js";
 import { channelRouter } from "./routes/channels.js";
 import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.js";
 import { getStreamStats } from "./runtime-stats.js";
 
-// Warn about missing Jellyfin config at startup
-if (!process.env.JELLYFIN_URL || !process.env.JELLYFIN_API_KEY) {
-  console.warn("WARNING: JELLYFIN_URL and/or JELLYFIN_API_KEY not set. Jellyfin features will be unavailable.");
-}
-
-// Validate BASE_URL — it gets baked into M3U stream URLs, so a malformed value
-// silently breaks Jellyfin's tuner integration. If it doesn't look like
-// scheme://host, drop it so the IPTV routes fall back to per-request detection
-// and log a loud warning rather than serving broken URLs.
-if (process.env.BASE_URL && !/^https?:\/\/[^\s/]+/i.test(process.env.BASE_URL)) {
-  console.warn(`WARNING: BASE_URL is not a valid URL (got: "${process.env.BASE_URL}"). Ignoring it and falling back to request-based detection. Set BASE_URL to something like "http://your-host:3336".`);
-  delete process.env.BASE_URL;
-}
+// Missing Jellyfin settings and a malformed BASE_URL are warned about by
+// getEnv() (env.ts). A malformed BASE_URL is treated as unset, so the IPTV
+// routes fall back to per-request detection instead of serving broken URLs.
 
 // Resolve the running version. Priority:
 //   1. SOURCE_COMMIT env (Coolify exposes this automatically at runtime)
@@ -44,16 +36,17 @@ const versionInfo: { version: string; builtAt: string } = (() => {
     } catch {}
     return {};
   })();
-  const sourceCommit = process.env.SOURCE_COMMIT;
+  const sourceCommit = getEnv().SOURCE_COMMIT;
   const version = sourceCommit ? sourceCommit.slice(0, 7) : (fromFile.version || "unknown");
   const builtAt = fromFile.builtAt || "unknown";
   return { version, builtAt };
 })();
 
 const app = express();
-const PORT = parseInt(process.env.PORT || "3000", 10);
+const { PORT, CORS_ORIGIN } = getEnv();
 
-app.use(corsMiddleware(parseCorsOrigins(process.env.CORS_ORIGIN)));
+// No CORS headers unless CORS_ORIGIN lists the origin (GHSA-6pvf-7fpc-fr2w).
+app.use(corsMiddleware([...(CORS_ORIGIN ?? [])]));
 app.use(express.json());
 
 // Health check (simple — used by Docker HEALTHCHECK)
@@ -82,8 +75,7 @@ app.get("/health/detailed", async (_req, res) => {
   }
 
   let jellyfin = { reachable: false, serverName: "" };
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (jellyfinUrl && apiKey) {
     try {
       const resp = await fetch(`${jellyfinUrl}/System/Info`, {
