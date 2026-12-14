@@ -377,7 +377,8 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
         });
 
         ffmpeg.on("close", (code) => {
-          if (session.streamId != null) trackStreamEnd(session.streamId, code);
+          // stopHlsSession() sets stopping before it SIGTERMs ffmpeg.
+          if (session.streamId != null) trackStreamEnd(session.streamId, code, { stoppedByUs: session.stopping });
           session.ffmpeg = null;
           session.streamId = null;
           const stderrTail = redactSecrets(Buffer.concat(stderrChunks).toString("utf8").slice(-500));
@@ -792,7 +793,8 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
 
         ffmpeg.on("close", (code) => {
           clearInterval(pacer);
-          trackStreamEnd(streamId, code);
+          // A viewer leaving makes us SIGTERM ffmpeg, which exits non-zero: not a failure.
+          trackStreamEnd(streamId, code, { stoppedByUs: closed || stoppingFfmpeg.has(ffmpeg) });
           req.removeListener("close", onClose);
           if (code !== 0 && code !== null && !closed) {
             const stderrTail = redactSecrets(Buffer.concat(stderrChunks).toString("utf8").slice(-500));
