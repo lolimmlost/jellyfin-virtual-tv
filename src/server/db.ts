@@ -1,12 +1,10 @@
 import Database from "better-sqlite3";
 import path from "path";
-import { fileURLToPath } from "url";
 import { mkdirSync } from "fs";
 import type { Channel, ChannelFilter } from "../shared/types.js";
+import { getEnv } from "./env.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, "../../data/virtual-tv.db");
+const { DB_PATH } = getEnv();
 
 // Ensure the data directory exists
 mkdirSync(path.dirname(DB_PATH), { recursive: true });

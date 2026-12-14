@@ -9,6 +9,7 @@ import { getAudioStreamIndex } from "../jellyfin-client.js";
 import { trackStreamStart, trackStreamEnd, trackError } from "../runtime-stats.js";
 import type { Channel, ScheduleSlot } from "../../shared/types.js";
 import { buildAudioFilter, redactSecrets } from "../ffmpeg-filters.js";
+import { getEnv } from "../env.js";
 
 export const iptvRouter = Router();
 
@@ -305,8 +306,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
   if (session.loopRunning || session.stopping) return;
   session.loopRunning = true;
 
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (!jellyfinUrl || !apiKey) return;
 
   let cursorMs = Date.now();
@@ -446,7 +446,7 @@ function findChannel(req: Request, res: Response): Channel | null {
 iptvRouter.get("/channels.m3u", async (req, res) => {
   const channels = getAllChannels();
 
-  const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get("host")}`;
+  const baseUrl = getEnv().BASE_URL || `${req.protocol}://${req.get("host")}`;
 
   let m3u = "#EXTM3U\n\n";
 
@@ -556,8 +556,7 @@ iptvRouter.get("/hls/:channelId/stream.m3u8", async (req, res) => {
   const channel = findChannel(req, res);
   if (!channel) return;
 
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (!jellyfinUrl || !apiKey) {
     res.status(503).json({ error: "Jellyfin not configured" });
     return;
@@ -583,7 +582,7 @@ iptvRouter.get("/hls/:channelId/stream.m3u8", async (req, res) => {
   }
 
   let content = readFileSync(m3u8Path, "utf8");
-  const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get("host")}`;
+  const baseUrl = getEnv().BASE_URL || `${req.protocol}://${req.get("host")}`;
 
   // Rewrite segment paths to absolute URLs
   content = content.replace(/(seg_\d+\.ts)/g, `${baseUrl}/iptv/hls/${channel.id}/$1`);
@@ -664,8 +663,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
   const channel = findChannel(req, res);
   if (!channel) return;
 
-  const jellyfinUrl = process.env.JELLYFIN_URL;
-  const apiKey = process.env.JELLYFIN_API_KEY;
+  const { JELLYFIN_URL: jellyfinUrl, JELLYFIN_API_KEY: apiKey } = getEnv();
   if (!jellyfinUrl || !apiKey) {
     res.status(503).json({ error: "Jellyfin not configured" });
     return;

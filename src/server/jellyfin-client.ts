@@ -1,7 +1,7 @@
 import type { JellyfinItem, ChannelFilter } from "../shared/types.js";
+import { getEnv } from "./env.js";
 
-const JELLYFIN_URL = process.env.JELLYFIN_URL;
-const JELLYFIN_API_KEY = process.env.JELLYFIN_API_KEY;
+const { JELLYFIN_URL, JELLYFIN_API_KEY } = getEnv();
 
 const authHeaders = {
   Authorization: `MediaBrowser Token="${JELLYFIN_API_KEY}"`,
@@ -11,7 +11,7 @@ const FETCH_TIMEOUT_MS = 15_000;
 // Max items pulled per channel. Items are sorted by name and truncated BEFORE the
 // shuffle, so this is the size of the pool a "random" channel draws from. Keep it
 // well above the library size or the shuffle only reorders the first N titles.
-const DEFAULT_ITEM_LIMIT = Math.max(1, Number(process.env.CHANNEL_ITEM_LIMIT) || 5000);
+const DEFAULT_ITEM_LIMIT = getEnv().CHANNEL_ITEM_LIMIT;
 // Fields for channel item queries. Deliberately no MediaSources: it carries every
 // item's full stream list (~9KB each), which made a 5000-item query ~48MB and
 // ~12s — near FETCH_TIMEOUT_MS. Scheduling never reads it; the audio-track
