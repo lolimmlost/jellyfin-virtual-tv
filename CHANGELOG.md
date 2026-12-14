@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Loudness normalization** per channel: evens out volume between episodes,
+  shows and movies (ffmpeg `loudnorm`, EBU R128, -16 LUFS). Adds about 3s to
+  tune-in while it looks ahead.
+- **Audio gain** per channel, -20 to +20 dB in 0.5 dB steps. Applied after
+  normalization, so it shifts a consistent level rather than each source's own.
+- Both are in the channel editor (General → Loudness Normalization / Audio
+  Gain) and the API (`audioNormalize`, `audioGainDb` on `POST`/`PUT
+  /api/channels`). Changes apply the next time a client tunes in.
+
+### Changed
+- Database migrations now run in one transaction, and the server snapshots the
+  database first (`virtual-tv.db.pre-migration-<timestamp>.bak`, logged as
+  `[db] backed up to …`) when it already holds channels.
+
+### Upgrading
+- Existing channels default to normalization off and 0 dB gain, so they sound
+  exactly as before.
+- The upgrade adds two columns (`audio_gain_db`, `audio_normalize`). Rolling
+  back to 1.0.0 works without touching the database; to undo the schema change
+  too, see README → *Rolling back a database migration*.
+- Large positive gain on top of normalization can clip loud peaks
+  (normalization leaves 1.5 dB of headroom).
+
 ## 1.0.0 — 2026-11-15
 
 First stable release. Virtual live-TV channels built from a Jellyfin library,

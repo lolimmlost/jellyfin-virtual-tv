@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import type { Channel, ChannelFilter, JellyfinLibrary } from "../shared/types";
+import { AUDIO_GAIN_DB_MIN, AUDIO_GAIN_DB_MAX, type Channel, type ChannelFilter, type JellyfinLibrary } from "../shared/types";
 import { c, font, inputStyle, buttonStyle, componentCss } from "./theme";
 import { NowPlaying } from "./components/NowPlaying";
 import { ScheduleGuide } from "./components/ScheduleGuide";
@@ -218,6 +218,8 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
         shuffleMode: updated.shuffleMode,
         streamMode: updated.streamMode,
         audioLanguage: updated.audioLanguage,
+        audioGainDb: updated.audioGainDb,
+        audioNormalize: updated.audioNormalize,
         logoUrl: updated.logoUrl,
       }),
     });
@@ -559,6 +561,8 @@ function ChannelDetail({ channel, onEdit, onDelete }: {
               <DetailRow label="Shuffle" value={channel.shuffleMode} />
               <DetailRow label="Stream" value={channel.streamMode === "copy" ? "Passthrough" : "Transcode"} />
               <DetailRow label="Audio" value={channel.audioLanguage || "eng"} />
+              <DetailRow label="Loudness" value={channel.audioNormalize ? "Normalized" : "Off"} />
+              <DetailRow label="Gain" value={formatGain(channel.audioGainDb ?? 0)} />
             </div>
           </Section>
         </div>
@@ -583,11 +587,13 @@ function ChannelEditor({ channel, onSave, onCancel }: {
   const [shuffleMode, setShuffleMode] = useState(channel.shuffleMode);
   const [streamMode, setStreamMode] = useState(channel.streamMode || "transcode");
   const [audioLanguage, setAudioLanguage] = useState(channel.audioLanguage || "eng");
+  const [audioGainDb, setAudioGainDb] = useState(channel.audioGainDb ?? 0);
+  const [audioNormalize, setAudioNormalize] = useState(channel.audioNormalize ?? false);
   const [filters, setFilters] = useState<ChannelFilter>(channel.filters);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    onSave({ ...channel, name, number, shuffleMode, streamMode, audioLanguage, filters });
+    onSave({ ...channel, name, number, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, filters });
   }
 
   return (
@@ -673,6 +679,44 @@ function ChannelEditor({ channel, onSave, onCancel }: {
               Preferred audio track language (ISO 639-2 code). Falls back to first available track if not found.
             </span>
           </Field>
+          <Field label="Loudness Normalization">
+            <div style={{ display: "flex", gap: 8 }}>
+              {([[false, "Off"], [true, "On"]] as const).map(([on, label]) => (
+                <button key={label} type="button" onClick={() => setAudioNormalize(on)} style={{
+                  ...buttonStyle,
+                  background: audioNormalize === on ? c.accent : c.surface,
+                  color: audioNormalize === on ? c.black : c.text,
+                  padding: "8px 16px",
+                }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
+              Evens out volume between episodes and movies (EBU R128, -16 LUFS). Adds ~3s to tune-in.
+            </span>
+          </Field>
+          <Field label={`Audio Gain: ${formatGain(audioGainDb)}`}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                type="range"
+                min={AUDIO_GAIN_DB_MIN}
+                max={AUDIO_GAIN_DB_MAX}
+                step={0.5}
+                value={audioGainDb}
+                onChange={(e) => setAudioGainDb(Number(e.target.value))}
+                style={{ flex: 1, accentColor: c.accent }}
+              />
+              <button type="button" onClick={() => setAudioGainDb(0)} style={{
+                ...buttonStyle, background: c.surface, color: c.text, padding: "8px 16px",
+              }}>
+                Reset
+              </button>
+            </div>
+            <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
+              Applied after normalization. Takes effect when a client next tunes in.
+            </span>
+          </Field>
         </Section>
 
         <Section title="Content Filters">
@@ -700,7 +744,7 @@ function ChannelEditor({ channel, onSave, onCancel }: {
           <ScheduleGuide
             channelId={channel.id}
             compact
-            previewChannel={{ ...channel, name, number, shuffleMode, streamMode, audioLanguage, filters }}
+            previewChannel={{ ...channel, name, number, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, filters }}
           />
         </div>
       </div>
@@ -1022,6 +1066,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       {children}
     </div>
   );
+}
+
+function formatGain(db: number): string {
+  return db === 0 ? "0 dB" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
 }
 
 function DetailRow({ label, value }: { label: string; value: string }) {

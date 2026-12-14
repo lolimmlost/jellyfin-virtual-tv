@@ -16,6 +16,7 @@ Virtual live TV channels from your Jellyfin media library. Turn your media colle
 - **48-Hour Scheduling** — Deterministic schedules covering all timezones, with random or sequential shuffle modes, regenerated hourly
 - **GPU Transcoding** — Offloads HEVC/H264 transcoding to Jellyfin's GPU for seamless mixed-codec playback
 - **Audio Language** — Per-channel preferred audio track. The server inspects each item's `MediaSources` and picks the matching track explicitly (English, Japanese, Spanish, French, German, or any ISO 639-2 code), instead of relying on Jellyfin's default selection
+- **Loudness & Gain** — Per-channel EBU R128 loudness normalization (evens out volume between episodes and movies) and a manual gain from -20 to +20 dB
 - **Uniform Re-encode** — Every concat boundary is re-encoded to fixed H.264 + AAC LC stereo so episode transitions can't desync audio or stall the decoder, even when source files have heterogeneous codecs
 - **Stream Modes** — Transcode (H.264+AAC, handles mixed codecs) or Passthrough (original codecs, lower CPU)
 - **Channel Management UI** — React-based web interface with now-playing status, live 48h schedule preview, and real-time editing
@@ -156,6 +157,7 @@ The right-hand pane shows a live 48-hour schedule preview that rebuilds (with a 
 - **Shuffle Mode** — Random (different order daily) or Sequential (plays in series order)
 - **Stream Mode** — Transcode (normalizes to H.264+AAC for mixed-codec libraries) or Passthrough (original codecs)
 - **Audio Language** — Preferred audio track language per channel (e.g., Japanese for anime channels)
+- **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply the next time a client tunes in
 
 After creating channels, run **Refresh Channels** then **Refresh Guide** in Jellyfin to see them in Live TV.
 
@@ -250,7 +252,7 @@ In dev mode `version.json` isn't generated, so `/health` reports `version: "unkn
 
 ## How It Works
 
-1. **Channels** are configured with content filters (genre, library, title match, etc.) and playback settings (shuffle mode, stream mode, audio language)
+1. **Channels** are configured with content filters (genre, library, title match, etc.) and playback settings (shuffle mode, stream mode, audio language, loudness normalization, gain)
 2. The **schedule engine** is a pure function of `(channel, wall-clock time)` — it deterministically locates the slot containing "now" against a fixed anchor, so EPG and stream always agree, and restarts/redeploys never desync the schedule
 3. The **M3U endpoint** lists channels for Jellyfin's IPTV tuner
 4. The **XMLTV endpoint** provides the full programme guide with titles and thumbnails
@@ -379,6 +381,29 @@ If you see that line for files you expect to be in English, the source file isn'
 This was a real bug fixed in commit `88cc99d`. Symptom: the new Android TV Jellyfin client renders video but the audio decoder silently drops. Root cause: passing through Jellyfin's per-episode audio with `-c copy` and concat-muxing produced a single stream with mismatched codec_priv across episodes, which some decoders refuse to play.
 
 The fix re-encodes audio uniformly to AAC LC stereo at every batch boundary. If you still see this on a self-built or older deploy, make sure you're on a build that includes `88cc99d` or later and that the channel's stream mode is **Transcode** (not **Passthrough**).
+
+### Rolling back a database migration
+
+Schema changes only ever add columns with defaults, so an older build runs fine against a newer database — rolling back the app does not require rolling back the database.
+
+Before adding columns to a database that already holds channels, the server writes a snapshot next to it: `virtual-tv.db.pre-migration-<timestamp>.bak` (look for `[db] backed up to ...` in the logs). To restore it, stop the container, then replace the database with the snapshot and delete the WAL side files:
+
+```bash
+cd /path/to/data   # the volume mounted at /app/data
+mv virtual-tv.db virtual-tv.db.broken
+cp virtual-tv.db.pre-migration-<timestamp>.bak virtual-tv.db
+rm -f virtual-tv.db-wal virtual-tv.db-shm
+```
+
+Restoring discards channel edits made since the snapshot. To remove only the audio gain/normalization columns and keep everything else, run this with the server stopped (the next start of a build that has the feature re-adds them, defaulting to off / 0 dB):
+
+```bash
+docker compose run --rm --no-deps virtual-tv node -e '
+const db = new (require("better-sqlite3"))(process.env.DB_PATH);
+db.transaction(() => {
+  for (const c of ["audio_gain_db", "audio_normalize"]) db.exec(`ALTER TABLE channels DROP COLUMN ${c}`);
+})();'
+```
 
 ## License
 

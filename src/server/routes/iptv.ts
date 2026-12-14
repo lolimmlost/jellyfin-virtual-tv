@@ -95,6 +95,24 @@ const TRANSCODE_AUDIO_ARGS = [
   "-ac", "2",
 ];
 
+// Per-channel audio filter chain: loudness normalization first, so the
+// manual gain is an offset from a consistent level rather than from whatever
+// each source was mastered at. loudnorm (single-pass/dynamic) buffers ~3s of
+// lookahead and resamples to 192kHz internally; -ar 48000 above brings it
+// back. Positive gain after loudnorm eats into its -1.5 dBTP headroom.
+export function buildAudioFilter(channel: Pick<Channel, "audioGainDb" | "audioNormalize">): string | null {
+  const filters: string[] = [];
+  if (channel.audioNormalize) filters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
+  const gain = Number(channel.audioGainDb);
+  if (Number.isFinite(gain) && gain !== 0) filters.push(`volume=${gain.toFixed(1)}dB`);
+  return filters.length ? filters.join(",") : null;
+}
+
+function audioArgs(channel: Channel): string[] {
+  const af = buildAudioFilter(channel);
+  return af ? ["-af", af, ...TRANSCODE_AUDIO_ARGS] : TRANSCODE_AUDIO_ARGS;
+}
+
 // Periodic cleanup of idle HLS sessions
 setInterval(() => {
   const now = Date.now();
@@ -343,7 +361,7 @@ async function ensureHlsLoop(channel: Channel, session: HlsSession) {
           "-map", "0:v:0",
           "-map", "0:a:0",
           ...TRANSCODE_VIDEO_ARGS,
-          ...TRANSCODE_AUDIO_ARGS,
+          ...audioArgs(channel),
           "-t", String(batchDurationSec),
           "-output_ts_offset", String(ptsOffset),
           "-f", "hls",
@@ -536,6 +554,8 @@ iptvRouter.post("/schedule/preview", async (req, res) => {
     shuffleMode: ch.shuffleMode || "random",
     streamMode: ch.streamMode || "transcode",
     audioLanguage: ch.audioLanguage || "eng",
+    audioGainDb: 0,
+    audioNormalize: false,
     logoUrl: ch.logoUrl,
   };
   try {
@@ -722,7 +742,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
           "-map", "0:v:0",
           "-map", "0:a:0",
           ...TRANSCODE_VIDEO_ARGS,
-          ...TRANSCODE_AUDIO_ARGS,
+          ...audioArgs(channel),
           "-t", String(batchDurationSec),
           "-output_ts_offset", String(ptsOffset),
           "-f", "mpegts",
