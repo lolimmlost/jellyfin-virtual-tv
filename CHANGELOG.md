@@ -25,6 +25,7 @@
 
 ### Changed
 - `/iptv/stream` and the HLS stream now build their ffmpeg command in one place, `src/server/ffmpeg-args.ts`, with tests that pin every argument. The command itself is unchanged. (#13)
+- The Docker image now runs as the `node` user instead of root; on start it gives root-owned files in `/app/data` to `node` once, so existing volumes keep working (#27).
 
 ### Documentation
 - How audio setting changes take effect (stop and re-tune; no tuner or guide
