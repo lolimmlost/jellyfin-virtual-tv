@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { AUDIO_GAIN_DB_MIN, AUDIO_GAIN_DB_MAX, type Channel, type ChannelFilter, type JellyfinLibrary } from "../shared/types";
+import { withChannelDefaults } from "../shared/channel-defaults";
 import { c, font, inputStyle, buttonStyle, componentCss } from "./theme";
 import { NowPlaying } from "./components/NowPlaying";
 import { ScheduleGuide } from "./components/ScheduleGuide";
@@ -213,17 +214,9 @@ input:focus, select:focus, textarea:focus { border-color: #FFD93D !important; }
   async function saveChannel(updated: Channel) {
     setActionError(null);
     try {
-      const channel = await api.updateChannel(updated.id, {
-        name: updated.name,
-        number: updated.number,
-        filters: updated.filters,
-        shuffleMode: updated.shuffleMode,
-        streamMode: updated.streamMode,
-        audioLanguage: updated.audioLanguage,
-        audioGainDb: updated.audioGainDb,
-        audioNormalize: updated.audioNormalize,
-        logoUrl: updated.logoUrl,
-      });
+      // Send the whole draft so a new setting is saved without listing it here.
+      const { id, ...body } = updated;
+      const channel = await api.updateChannel(id, body);
       setChannels((prev) => prev.map((ch) => (ch.id === channel.id ? channel : ch)));
       setEditing(false);
     } catch (err) {
@@ -593,18 +586,13 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
   onCancel: () => void;
   error: string | null;
 }) {
-  const [name, setName] = useState(channel.name);
-  const [number, setNumber] = useState(channel.number);
-  const [shuffleMode, setShuffleMode] = useState(channel.shuffleMode);
-  const [streamMode, setStreamMode] = useState(channel.streamMode || "transcode");
-  const [audioLanguage, setAudioLanguage] = useState(channel.audioLanguage || "eng");
-  const [audioGainDb, setAudioGainDb] = useState(channel.audioGainDb ?? 0);
-  const [audioNormalize, setAudioNormalize] = useState(channel.audioNormalize ?? false);
-  const [filters, setFilters] = useState<ChannelFilter>(channel.filters);
+  const [draft, setDraft] = useState<Channel>(() => withChannelDefaults(channel));
+  const update = (patch: Partial<Channel>) => setDraft((d) => ({ ...d, ...patch }));
+  const { name, number, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, filters } = draft;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    onSave({ ...channel, name, number, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, filters });
+    onSave({ ...channel, ...draft });
   }
 
   return (
@@ -628,15 +616,15 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
 
         <Section title="General">
           <Field label="Name">
-            <input value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} placeholder="e.g. Cartoon Network" />
+            <input value={name} onChange={(e) => update({ name: e.target.value })} style={inputStyle} placeholder="e.g. Cartoon Network" />
           </Field>
           <Field label="Channel Number">
-            <input type="number" value={number} onChange={(e) => setNumber(parseInt(e.target.value, 10) || 1)} style={{ ...inputStyle, width: 100 }} min={1} />
+            <input type="number" value={number} onChange={(e) => update({ number: parseInt(e.target.value, 10) || 1 })} style={{ ...inputStyle, width: 100 }} min={1} />
           </Field>
           <Field label="Shuffle Mode">
             <div style={{ display: "flex", gap: 8 }}>
               {(["random", "sequential"] as const).map((mode) => (
-                <button key={mode} type="button" onClick={() => setShuffleMode(mode)} style={{
+                <button key={mode} type="button" onClick={() => update({ shuffleMode: mode })} style={{
                   ...buttonStyle,
                   background: shuffleMode === mode ? c.accent : c.surface,
                   color: shuffleMode === mode ? c.black : c.text,
@@ -650,7 +638,7 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
           <Field label="Stream Mode">
             <div style={{ display: "flex", gap: 8 }}>
               {([["transcode", "Transcode"], ["copy", "Passthrough"]] as const).map(([mode, label]) => (
-                <button key={mode} type="button" onClick={() => setStreamMode(mode)} style={{
+                <button key={mode} type="button" onClick={() => update({ streamMode: mode })} style={{
                   ...buttonStyle,
                   background: streamMode === mode ? c.accent : c.surface,
                   color: streamMode === mode ? c.black : c.text,
@@ -669,7 +657,7 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
           <Field label="Audio Language">
             <div style={{ display: "flex", gap: 8 }}>
               {([["eng", "English"], ["jpn", "Japanese"], ["spa", "Spanish"]] as const).map(([code, label]) => (
-                <button key={code} type="button" onClick={() => setAudioLanguage(code)} style={{
+                <button key={code} type="button" onClick={() => update({ audioLanguage: code })} style={{
                   ...buttonStyle,
                   background: audioLanguage === code ? c.accent : c.surface,
                   color: audioLanguage === code ? c.black : c.text,
@@ -682,7 +670,7 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
             <div style={{ marginTop: 8 }}>
               <input
                 value={audioLanguage}
-                onChange={(e) => setAudioLanguage(e.target.value.toLowerCase())}
+                onChange={(e) => update({ audioLanguage: e.target.value.toLowerCase() })}
                 style={{ ...inputStyle, width: 120 }}
                 placeholder="ISO 639-2 code"
               />
@@ -694,7 +682,7 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
           <Field label="Loudness Normalization">
             <div style={{ display: "flex", gap: 8 }}>
               {([[false, "Off"], [true, "On"]] as const).map(([on, label]) => (
-                <button key={label} type="button" onClick={() => setAudioNormalize(on)} style={{
+                <button key={label} type="button" onClick={() => update({ audioNormalize: on })} style={{
                   ...buttonStyle,
                   background: audioNormalize === on ? c.accent : c.surface,
                   color: audioNormalize === on ? c.black : c.text,
@@ -716,10 +704,10 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
                 max={AUDIO_GAIN_DB_MAX}
                 step={0.5}
                 value={audioGainDb}
-                onChange={(e) => setAudioGainDb(Number(e.target.value))}
+                onChange={(e) => update({ audioGainDb: Number(e.target.value) })}
                 style={{ flex: 1, accentColor: c.accent }}
               />
-              <button type="button" onClick={() => setAudioGainDb(0)} style={{
+              <button type="button" onClick={() => update({ audioGainDb: 0 })} style={{
                 ...buttonStyle, background: c.surface, color: c.text, padding: "8px 16px",
               }}>
                 Reset
@@ -735,7 +723,7 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
           <p style={{ color: c.textDim, fontSize: 13, marginTop: 0, marginBottom: 16, fontWeight: 700 }}>
             Define what media this channel pulls from Jellyfin. Leave empty to include everything.
           </p>
-          <FilterEditor filters={filters} onChange={setFilters} />
+          <FilterEditor filters={filters} onChange={(f) => update({ filters: f })} />
         </Section>
       </form>
 
@@ -756,7 +744,7 @@ function ChannelEditor({ channel, onSave, onCancel, error }: {
           <ScheduleGuide
             channelId={channel.id}
             compact
-            previewChannel={{ ...channel, name, number, shuffleMode, streamMode, audioLanguage, audioGainDb, audioNormalize, filters }}
+            previewChannel={{ ...channel, ...draft }}
           />
         </div>
       </div>

@@ -8,6 +8,7 @@ import { getAllChannels, getSchedule, generateSchedule, getCurrentSlot, getFirst
 import { getAudioStreamIndex } from "../jellyfin-client.js";
 import { trackStreamStart, trackStreamEnd, trackError } from "../runtime-stats.js";
 import type { Channel, ScheduleSlot } from "../../shared/types.js";
+import { withChannelDefaults } from "../../shared/channel-defaults.js";
 import { buildAudioFilter, redactSecrets } from "../ffmpeg-filters.js";
 import { getEnv } from "../env.js";
 import { logger, requestLog } from "../logger.js";
@@ -553,18 +554,10 @@ iptvRouter.post("/schedule/preview", async (req, res, next) => {
     return;
   }
   // Synthesize a stable id for deterministic shuffle without touching real channels.
-  const previewChannel: Channel = {
-    id: ch.id || "preview",
-    name: ch.name || "preview",
-    number: ch.number || 0,
-    filters: ch.filters,
-    shuffleMode: ch.shuffleMode || "random",
-    streamMode: ch.streamMode || "transcode",
-    audioLanguage: ch.audioLanguage || "eng",
-    audioGainDb: 0,
-    audioNormalize: false,
-    logoUrl: ch.logoUrl,
-  };
+  const previewChannel: Channel = withChannelDefaults(
+    { ...ch, id: ch.id || "preview", name: ch.name || "preview", number: ch.number || 0 },
+    { blankAsMissing: true },
+  );
   try {
     const slots = await generateSchedule(previewChannel);
     res.json({ slots });
