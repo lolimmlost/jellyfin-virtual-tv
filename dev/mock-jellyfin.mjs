@@ -1,7 +1,8 @@
 // Minimal fake Jellyfin for exercising the stream pipeline without a real server.
 // Serves 3 x 40s "episodes" from two shows; the first request for the Parks and
 // Rec stream returns 500 to simulate a failed open at a show boundary
-// (set FAIL_B1=0 to disable). Usage: node dev/mock-jellyfin.mjs <clip-dir>
+// (set FAIL_B1=0 to disable). Listens on MOCK_PORT (default 8096; 0 picks a
+// free port, printed in the "[mock] up" line). Usage: node dev/mock-jellyfin.mjs <clip-dir>
 import http from "http";
 import { spawn } from "child_process";
 const dir = process.argv[2];
@@ -33,4 +34,6 @@ http.createServer((req, res) => {
     return;
   }
   res.statusCode = 404; res.end("{}");
-}).listen(8096, () => console.log("[mock] up"));
+}).listen(Number(process.env.MOCK_PORT ?? 8096), function () {
+  console.log(`[mock] up on ${this.address().port}`);
+});
