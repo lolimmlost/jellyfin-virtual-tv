@@ -15,7 +15,8 @@ import { z } from "zod";
 //   come from Coolify itself (see CONTEXT.md), so crashing there would take
 //   the app down for a value it can live without.
 // - Anything else that is set but invalid (PORT, SCHEDULE_TZ,
-//   CHANNEL_ITEM_LIMIT, MAX_CONCURRENT_STREAMS, BACKUP_KEEP, JELLYFIN_URL) throws an EnvError that lists every bad
+//   CHANNEL_ITEM_LIMIT, MAX_CONCURRENT_STREAMS, BACKUP_KEEP, JELLYFIN_URL,
+//   SENTRY_DSN, SENTRY_TRACES_SAMPLE_RATE) throws an EnvError that lists every bad
 //   variable, and the server exits 1 at startup (see check-env.ts).
 
 export interface Env {
@@ -35,6 +36,8 @@ export interface Env {
   readonly SOURCE_COMMIT?: string;
   /** Sentry project DSN. Unset means error tracking is off (see instrument.ts). */
   readonly SENTRY_DSN?: string;
+  /** Share of requests Sentry traces, 0 to 1. Unset means 0.1 in production, 1 elsewhere (instrument.ts). */
+  readonly SENTRY_TRACES_SAMPLE_RATE?: number;
   readonly NODE_ENV?: string;
   /** Where the daily snapshots go. Defaults to `backups/` next to DB_PATH. */
   readonly BACKUP_DIR: string;
@@ -127,6 +130,12 @@ const schemas = {
   // Same check as before the schema: scheme://host at the start.
   BASE_URL: z.string().regex(/^https?:\/\/[^\s/]+/i),
   SENTRY_DSN: z.string().trim().refine(isHttpUrl, "must be a Sentry DSN URL, e.g. https://key@o0.ingest.sentry.io/0"),
+  SENTRY_TRACES_SAMPLE_RATE: z
+    .string()
+    .trim()
+    .regex(/^(\d+(\.\d*)?|\.\d+)$/, "must be a number from 0 to 1, e.g. 0.1")
+    .transform(Number)
+    .pipe(z.number().min(0, "must be at least 0").max(1, "must be at most 1")),
 };
 
 /**
@@ -175,6 +184,7 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
   const MAX_CONCURRENT_STREAMS =
     parse("MAX_CONCURRENT_STREAMS", schemas.MAX_CONCURRENT_STREAMS) ?? DEFAULTS.MAX_CONCURRENT_STREAMS;
   const SENTRY_DSN = parse("SENTRY_DSN", schemas.SENTRY_DSN);
+  const SENTRY_TRACES_SAMPLE_RATE = parse("SENTRY_TRACES_SAMPLE_RATE", schemas.SENTRY_TRACES_SAMPLE_RATE);
   const BACKUP_KEEP = parse("BACKUP_KEEP", schemas.BACKUP_KEEP) ?? DEFAULTS.BACKUP_KEEP;
   const DB_PATH = read("DB_PATH") ?? DEFAULTS.DB_PATH;
 
@@ -203,6 +213,7 @@ export function loadEnv(source: EnvSource): { env: Env; warnings: string[] } {
     MAX_CONCURRENT_STREAMS,
     SOURCE_COMMIT: read("SOURCE_COMMIT"),
     SENTRY_DSN,
+    SENTRY_TRACES_SAMPLE_RATE,
     NODE_ENV: read("NODE_ENV"),
     BACKUP_DIR: read("BACKUP_DIR") ?? path.join(path.dirname(DB_PATH), "backups"),
     BACKUP_KEEP,

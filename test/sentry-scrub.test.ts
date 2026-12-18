@@ -84,6 +84,7 @@ test("with a dummy DSN, a thrown route error sends one scrubbed event and a 404 
   assert.deepEqual(instrument.sentryServerInfo({ SENTRY_DSN: "https://public@o0.ingest.sentry.io/0", NODE_ENV: "test" }), {
     sentryDsn: "https://public@o0.ingest.sentry.io/0",
     sentryEnvironment: "test",
+    sentryTracesSampleRate: 1,
   });
 
   const app = express();

@@ -289,6 +289,8 @@ The app is LAN-only, so Cloudflare's edge rate limiting doesn't apply. These in-
 | `NODE_ENV` | No | — | Set to `production` for static file serving. Also switches logs to one JSON object per line; anything else gives readable, colored logs (needs the `pino-pretty` dev dependency) |
 | `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. `debug` adds HLS playlist and segment requests. An unknown value logs a warning and falls back to `info` |
 | `SOURCE_COMMIT` | No | — | Read at startup as the version reported by `/health`. Coolify sets this automatically |
+| `SENTRY_DSN` | No | — | Sentry project DSN. Unset means no error tracking or tracing at all: the SDK isn't loaded, in the server or the browser. The browser gets it from `/api/server-info` |
+| `SENTRY_TRACES_SAMPLE_RATE` | No | `0.1` in production, `1` otherwise | Share of requests and page loads Sentry traces, a number from `0` to `1` (`0` turns tracing off). Anything else stops the server at startup. `/iptv/stream`, HLS and `/health` requests are never traced. Only used with `SENTRY_DSN` |
 
 Every response carries an `X-Request-Id` header (the caller's own, if it sends one made of letters, digits, `.`, `_`, `:` or `-`, up to 128 characters), and that request's log lines carry the same id as `reqId`. Logged strings and `api_key` fields are scrubbed to `***`.
 
