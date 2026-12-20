@@ -8,6 +8,7 @@ import { readFileSync } from "fs";
 import { corsMiddleware } from "./cors.js";
 import db from "./db.js"; // Initializes and migrates the database on startup
 import { getEnv } from "./env.js";
+import { releaseName } from "../shared/release.js";
 import { pendingMigrations } from "./migrations.js";
 import { buildHealth, buildServerInfo } from "./health.js";
 import { scheduleBackups } from "./backup.js";
@@ -50,7 +51,8 @@ const versionInfo: { version: string; builtAt: string } = (() => {
     return {};
   })();
   const sourceCommit = getEnv().SOURCE_COMMIT;
-  const version = sourceCommit ? sourceCommit.slice(0, 7) : (fromFile.version || "unknown");
+  // Short sha either way; same rule as Sentry's release name (shared/release.ts).
+  const version = releaseName(sourceCommit, fromFile.version) ?? "unknown";
   const builtAt = fromFile.builtAt || "unknown";
   return { version, builtAt };
 })();

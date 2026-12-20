@@ -5,6 +5,7 @@ import type { Express } from "express";
 import type { NodeOptions } from "@sentry/node";
 import { scrubBreadcrumb, scrubEvent, scrubSpan, sentryDataCollection } from "../shared/sentry-scrub.js";
 import { defaultTracesSampleRate, tracesSamplerFor } from "../shared/sentry-tracing.js";
+import { releaseName } from "../shared/release.js";
 import { type Env as AppEnv, getEnv } from "./env.js";
 
 // Error tracking with Sentry. Imported right after check-env.ts in index.ts.
@@ -23,10 +24,15 @@ export function sentryDsn(env: Env = getEnv()): string | undefined {
   return env.SENTRY_DSN || undefined;
 }
 
-// Same order as index.ts's versionInfo: the commit Coolify exposes at runtime,
-// then the sha the Dockerfile bakes into version.json.
+// Same rule as index.ts's versionInfo and the source-map upload in
+// vite.config.ts (releaseName, #69): the commit Coolify exposes at runtime,
+// then the sha the Dockerfile bakes into version.json, as a short sha.
 export function releaseVersion(env: Env = getEnv()): string | undefined {
-  if (env.SOURCE_COMMIT) return env.SOURCE_COMMIT.slice(0, 7);
+  return releaseName(env.SOURCE_COMMIT) ?? releaseName(undefined, builtVersion());
+}
+
+// GIT_SHA as the Dockerfile wrote it to version.json, if any.
+function builtVersion(): string | undefined {
   const here = path.dirname(fileURLToPath(import.meta.url));
   for (const file of [path.join(here, "../../version.json"), "/app/version.json"]) {
     try {

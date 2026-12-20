@@ -12,6 +12,7 @@
 - Cap concurrent ffmpeg streams with `MAX_CONCURRENT_STREAMS` (default 0, unlimited; over the cap a new stream gets 503 `stream_limit` with `Retry-After: 30`) and rate-limit `/api` to 300 requests a minute per IP, 30 for channel previews, with a 429 `rate_limited` (#25).
 - Error tracking with Sentry on the server and in the web UI (#26). Off unless `SENTRY_DSN` is set; the Jellyfin API key is scrubbed from events and breadcrumbs.
 - Sentry performance tracing on the server and in the web UI: 10% of requests in production and all of them elsewhere, or `SENTRY_TRACES_SAMPLE_RATE` (0 to 1; the browser gets the same rate from `/api/server-info`). `/iptv/stream`, HLS and `/health` requests are never traced, and the API key is scrubbed from span names and attributes (#68).
+- The Docker build uploads the browser source maps to Sentry when it gets a `SENTRY_AUTH_TOKEN` BuildKit secret (never a build arg, never in the runtime image), so browser errors show original `src/client/...` frames; without the token the build skips the upload. The image no longer contains `.map` files. The release name is the short commit sha the app reports, now shared by `/health`, `/api/server-info` and Sentry (`src/shared/release.ts`), so a full `GIT_SHA` is reported as its short form (#69).
 - `App.tsx` is split into `ChannelList`, `ChannelDetail`, `ChannelEditor`, `FilterEditor` and `FormParts` under `src/client/components/`, with the pure helpers moved to `src/client/format.ts`; no behaviour or visual change (#28).
 
 ### Added
