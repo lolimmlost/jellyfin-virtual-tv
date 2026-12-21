@@ -484,7 +484,7 @@ db.transaction(() => {
 
 ### Restoring a daily snapshot
 
-The server also writes one snapshot a day into `BACKUP_DIR` (by default `backups/` next to the database, so `/app/data/backups` in the container): `virtual-tv-YYYY-MM-DD.db`, named by the UTC date. It writes one at startup unless today's already exists, then checks again every 24 hours, and keeps the newest `BACKUP_KEEP` (14 by default). Look for `[backup] wrote ...` in the logs. These snapshots stay on the same volume as the database, so they cover a bad edit or delete, not a lost disk.
+The server also writes one snapshot a day into `BACKUP_DIR` (by default `backups/` next to the database, so `/app/data/backups` in the container): `virtual-tv-YYYY-MM-DD.db`, named by the UTC date. It writes one at startup unless today's already exists, then checks again every 24 hours, and keeps the newest `BACKUP_KEEP` (14 by default). Look for a `component: "backup"` log line starting `wrote` (or `today's snapshot exists, kept`); it names the file. These snapshots stay on the same volume as the database, so they cover a bad edit or delete, not a lost disk.
 
 To restore one, use the same steps as above with the snapshot in place of the pre-migration file: stop the container, then
 
