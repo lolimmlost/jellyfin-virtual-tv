@@ -1,4 +1,4 @@
-import type { ErrorRequestHandler, NextFunction, Request, RequestHandler, Response } from "express";
+import type { ErrorRequestHandler, Request } from "express";
 import { redactSecrets } from "./ffmpeg-filters.js";
 import { logger } from "./logger.js";
 
@@ -43,16 +43,6 @@ export const upstream = (message: string, details?: unknown) =>
 
 export const notConfigured = (message: string, details?: unknown) =>
   new AppError("not_configured", 503, message, details);
-
-// Express 4 doesn't catch a rejected promise from an async handler, so the
-// request would hang. Wrap async routes so rejections reach errorMiddleware.
-export function asyncHandler<Req extends Request = Request, Res extends Response = Response>(
-  fn: (req: Req, res: Res, next: NextFunction) => Promise<unknown>,
-): RequestHandler {
-  return (req, res, next) => {
-    Promise.resolve(fn(req as Req, res as Res, next)).catch(next);
-  };
-}
 
 /** Exported so tests can capture what the error handler logs. */
 export const errorLog = logger.child({ component: "http" });

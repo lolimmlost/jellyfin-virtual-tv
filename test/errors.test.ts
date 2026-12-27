@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { NextFunction, Request, Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   AppError,
-  asyncHandler,
   conflict,
   errorLog,
   errorMiddleware,
@@ -118,27 +119,20 @@ test("when headers are already sent it hands off to Express", () => {
   assert.equal(res.body, undefined);
 });
 
-test("asyncHandler forwards a rejection to next", async () => {
-  const err = notFound("Channel not found");
-  const handler = asyncHandler(async () => {
-    throw err;
+test("a rejected async route reaches errorMiddleware (Express 5, no wrapper)", async () => {
+  const app = express();
+  app.get("/boom", async () => {
+    throw notFound("Channel not found");
   });
-  const forwarded = await new Promise<unknown>((resolve) => {
-    handler(fakeReq, fakeRes() as unknown as Response, resolve as NextFunction);
+  app.use(errorMiddleware);
+  const server = await new Promise<Server>((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
-  assert.equal(forwarded, err);
-});
-
-test("asyncHandler does not call next when the handler succeeds", async () => {
-  let nextCalled = false;
-  const res = fakeRes();
-  const handler = asyncHandler(async (_req, r) => {
-    r.json({ ok: true });
-  });
-  handler(fakeReq, res as unknown as Response, (() => {
-    nextCalled = true;
-  }) as NextFunction);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(nextCalled, false);
-  assert.deepEqual(res.body, { ok: true });
+  try {
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/boom`);
+    assert.equal(res.status, 404);
+    assert.deepEqual(await res.json(), { code: "not_found", message: "Channel not found" });
+  } finally {
+    server.close();
+  }
 });

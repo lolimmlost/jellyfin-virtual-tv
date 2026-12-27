@@ -493,7 +493,7 @@ iptvRouter.get("/debug/ffmpeg", (_req, res, next) => {
   }
 });
 
-function findChannel(req: Request, res: Response): Channel | null {
+function findChannel(req: Request<{ channelId: string }>, res: Response): Channel | null {
   // Strip .ts extension if present (used in M3U URLs for Jellyfin format detection)
   const channelId = req.params.channelId.replace(/\.ts$/, "");
   const channel = getAllChannels().find((c) => c.id === channelId);

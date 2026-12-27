@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { JellyfinLibrary } from "../../shared/types.js";
 import { getEnv } from "../env.js";
-import { asyncHandler, notConfigured, upstream, validation } from "../errors.js";
+import { notConfigured, upstream, validation } from "../errors.js";
 import { redactSecrets } from "../ffmpeg-filters.js";
 import { logger } from "../logger.js";
 
@@ -55,7 +55,7 @@ async function jellyfinJson(route: string, url: string): Promise<unknown> {
   }
 }
 
-jellyfinRouter.get("/status", asyncHandler(async (_req, res) => {
+jellyfinRouter.get("/status", async (_req, res) => {
   if (!JELLYFIN_URL) {
     res.json({ connected: false, error: "JELLYFIN_URL not set" });
     return;
@@ -79,9 +79,9 @@ jellyfinRouter.get("/status", asyncHandler(async (_req, res) => {
     logJellyfinFailure("status", err);
     res.json({ connected: false, error: "Connection failed" });
   }
-}));
+});
 
-jellyfinRouter.get("/libraries", asyncHandler(async (_req, res) => {
+jellyfinRouter.get("/libraries", async (_req, res) => {
   requireConfig();
   const data = (await jellyfinJson("libraries", `${JELLYFIN_URL}/Library/VirtualFolders`)) as JellyfinLibrary[];
   const libraries: JellyfinLibrary[] = data.map((lib) => ({
@@ -91,9 +91,9 @@ jellyfinRouter.get("/libraries", asyncHandler(async (_req, res) => {
     Locations: lib.Locations,
   }));
   res.json({ libraries });
-}));
+});
 
-jellyfinRouter.get("/genres", asyncHandler(async (_req, res) => {
+jellyfinRouter.get("/genres", async (_req, res) => {
   requireConfig();
   const data = (await jellyfinJson(
     "genres",
@@ -101,9 +101,9 @@ jellyfinRouter.get("/genres", asyncHandler(async (_req, res) => {
   )) as { Items: { Name: string }[] };
   const genres: string[] = data.Items.map((g) => g.Name);
   res.json({ genres });
-}));
+});
 
-jellyfinRouter.get("/tags", asyncHandler(async (_req, res) => {
+jellyfinRouter.get("/tags", async (_req, res) => {
   requireConfig();
   // Jellyfin doesn't have a dedicated tags endpoint — query items and aggregate
   const params = new URLSearchParams({
@@ -123,9 +123,9 @@ jellyfinRouter.get("/tags", asyncHandler(async (_req, res) => {
   }
   const tags = [...tagSet].sort();
   res.json({ tags });
-}));
+});
 
-jellyfinRouter.get("/items", asyncHandler(async (req, res) => {
+jellyfinRouter.get("/items", async (req, res) => {
   requireConfig();
 
   const parentId = req.query.parentId as string;
@@ -145,4 +145,4 @@ jellyfinRouter.get("/items", asyncHandler(async (req, res) => {
     TotalRecordCount: number;
   };
   res.json({ items: data.Items, totalCount: data.TotalRecordCount });
-}));
+});

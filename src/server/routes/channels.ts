@@ -5,7 +5,7 @@ import { invalidateSchedule } from "../schedule.js";
 import { fetchItemsForFilter } from "../jellyfin-client.js";
 import type { Channel, ChannelFilter } from "../../shared/types.js";
 import { validateChannelInput } from "../channel-validation.js";
-import { asyncHandler, conflict, notFound, validation } from "../errors.js";
+import { conflict, notFound, validation } from "../errors.js";
 import { withChannelDefaults } from "../../shared/channel-defaults.js";
 
 export const channelRouter = Router();
@@ -93,7 +93,7 @@ channelRouter.put("/:id", (req, res) => {
 });
 
 // Preview filter results — returns count + sample items without creating a channel
-channelRouter.post("/preview", asyncHandler(async (req, res) => {
+channelRouter.post("/preview", async (req, res) => {
   const filters = (req.body.filters || {}) as ChannelFilter;
   const items = await fetchItemsForFilter(filters, 50);
   res.json({
@@ -107,7 +107,7 @@ channelRouter.post("/preview", asyncHandler(async (req, res) => {
       SeriesId: i.SeriesId,
     })),
   });
-}));
+});
 
 // Delete channel
 channelRouter.delete("/:id", (req, res) => {
