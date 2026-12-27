@@ -6,6 +6,7 @@ import pino, {
   type Logger,
   type LoggerOptions,
 } from "pino";
+import { type LogLevel, readLogLevel } from "./env.js";
 import { redactSecrets } from "./ffmpeg-filters.js";
 
 // One shared logger for the server. Components get a child logger
@@ -15,30 +16,6 @@ import { redactSecrets } from "./ffmpeg-filters.js";
 // Every logged string passes through redactSecrets, and any field named like
 // an API key is replaced with "***", so call sites don't have to remember to
 // scrub ffmpeg stderr or Jellyfin URLs themselves.
-
-export const LOG_LEVELS = [
-  "fatal",
-  "error",
-  "warn",
-  "info",
-  "debug",
-  "trace",
-  "silent",
-] as const;
-export type LogLevel = (typeof LOG_LEVELS)[number];
-
-// LOG_LEVEL is read here until the env schema (#18) lands; it then moves into
-// that schema with the same default and allowed values.
-export function parseLogLevel(raw: string | undefined): {
-  level: LogLevel;
-  invalid?: string;
-} {
-  if (raw === undefined || raw.trim() === "") return { level: "info" };
-  const value = raw.trim().toLowerCase();
-  if ((LOG_LEVELS as readonly string[]).includes(value))
-    return { level: value as LogLevel };
-  return { level: "info", invalid: raw };
-}
 
 const SECRET_KEY = /^(api_?key|authorization)$/i;
 const MAX_DEPTH = 8;
@@ -162,19 +139,12 @@ function wantPretty(): boolean {
   }
 }
 
-const configuredLevel = parseLogLevel(process.env.LOG_LEVEL);
-
+// LOG_LEVEL comes from the env schema (env.ts). An unknown value is reported
+// with the other env warnings at startup (check-env.ts).
 export const logger: Logger = createLogger({
-  level: configuredLevel.level,
+  level: readLogLevel(),
   pretty: wantPretty(),
 });
-
-if (configuredLevel.invalid !== undefined) {
-  logger.warn(
-    { value: configuredLevel.invalid, allowed: LOG_LEVELS.join(", ") },
-    "LOG_LEVEL is not a valid level; using info",
-  );
-}
 
 // ── Request logging ─────────────────────────────────────────────────────
 

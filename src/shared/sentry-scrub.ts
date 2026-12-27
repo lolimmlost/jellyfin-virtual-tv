@@ -68,6 +68,31 @@ export function scrubEvent<E extends ScrubbableEvent>(event: E): E {
   return event;
 }
 
+// Span attributes are flat, dotted keys (`url.full`,
+// `http.request.header.authorization`), so the secret check looks at the last
+// segment. Values may be plain or `{ value, type }` objects; scrubValue walks both.
+const SECRET_ATTRIBUTE = /(^|\.)(api_?key|x-emby-token|authorization|cookie|set-cookie)$/i;
+
+export interface ScrubbableSpan {
+  name?: string;
+  attributes?: { [key: string]: unknown };
+}
+
+// Used as beforeSendSpan (tracing): span names and attribute values carry
+// request URLs, e.g. an outgoing Jellyfin call with `?api_key=`. Mutates and
+// returns the span, which must not be dropped here.
+export function scrubSpan<S extends ScrubbableSpan>(span: S): S {
+  if (span.name) span.name = scrubText(span.name);
+  if (span.attributes) {
+    const out: { [key: string]: unknown } = {};
+    for (const [key, value] of Object.entries(span.attributes)) {
+      out[key] = SECRET_ATTRIBUTE.test(key) ? "***" : scrubValue(value);
+    }
+    span.attributes = out;
+  }
+  return span;
+}
+
 // What the SDK may collect, on both sides: no bodies, cookies, headers or
 // user info. (SDK v11 dropped `sendDefaultPii` for this option.)
 export function sentryDataCollection() {

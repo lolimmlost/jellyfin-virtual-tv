@@ -216,7 +216,7 @@ export function migrate(db: Database, options: MigrateOptions): MigrateResult {
       snapshot = `${options.dbPath}.pre-migration-${stamp}.bak`;
       db.prepare("VACUUM INTO ?").run(snapshot);
       log(
-        `[db] backed up to ${snapshot} before: ${changing.map((m) => `v${m.version} ${m.name}`).join(", ")}`,
+        `backed up to ${snapshot} before: ${changing.map((m) => `v${m.version} ${m.name}`).join(", ")}`,
       );
     }
   }
@@ -229,6 +229,6 @@ export function migrate(db: Database, options: MigrateOptions): MigrateResult {
   })();
 
   const to = userVersion(db);
-  log(`[db] schema version ${from} → ${to}`);
+  log(`schema version ${from} → ${to}`);
   return { from, to, applied: pending.map((m) => m.version), snapshot };
 }

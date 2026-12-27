@@ -3,7 +3,6 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import {
   createLogger,
-  parseLogLevel,
   pathWithoutQuery,
   requestLogger,
   resolveRequestId,
@@ -197,10 +196,4 @@ test("HLS polling logs at debug", () => {
   run(log, fakeReq("GET", "/iptv/hls/abc/seg_00001.ts"), res);
   res.emit("finish");
   assert.equal(lines.length, 0);
-});
-
-test("LOG_LEVEL parsing", () => {
-  assert.deepEqual(parseLogLevel(undefined), { level: "info" });
-  assert.deepEqual(parseLogLevel("DEBUG"), { level: "debug" });
-  assert.deepEqual(parseLogLevel("loud"), { level: "info", invalid: "loud" });
 });

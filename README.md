@@ -112,6 +112,16 @@ Configure the application in Coolify, then in **Environment Variables** add:
 
 No build args are needed — Coolify exposes `SOURCE_COMMIT` automatically at runtime and the server reads it for `/health` reporting.
 
+**Sentry source maps (optional).** To get original `src/client/...` frames for browser errors, the build uploads its source maps to Sentry. It does that only when it has an auth token: a Sentry organization auth token (`sntrys_...`, Settings → Developer Settings → Organization Tokens), which carries the scope the upload needs. In Coolify:
+
+1. Add `SENTRY_AUTH_TOKEN` as a **build-time** variable. Set it to *Not available at runtime* and lock it, so Coolify redacts it from build logs.
+2. Set **Build secrets** to **Docker BuildKit secrets**. The Dockerfile reads the token only from a BuildKit secret (`RUN --mount=type=secret,id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN`). It declares no `ARG` for it, so a token passed as a plain build argument is ignored and the build just skips the upload.
+3. Optionally, set **Source commit availability** to *Available during build*. The upload is then tagged with the same release the app reports (the short commit sha). Without it, frames still resolve, because Sentry matches maps to files by debug ID; the upload just isn't attached to a named release.
+
+`SENTRY_ORG` (`appahouse`) and `SENTRY_PROJECT` (`jellyfin-virtual-tv`) default in the Dockerfile. Without a token (CI, local builds, forks) the build skips the upload and succeeds. The image never contains `.map` files: they are removed after the upload, and the builder deletes any that are left. The server also answers 404 for any `.map` path.
+
+To try it locally: `SENTRY_AUTH_TOKEN=... docker build --secret id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN --build-arg GIT_SHA=$(git rev-parse --short HEAD) .`
+
 **Important:** if you forget to set `BASE_URL`, the server now logs a loud warning at startup and falls back to per-request URL detection. Older builds silently produced broken M3U URLs (Jellyfin would register zero tuners). Always set `BASE_URL` explicitly to the URL Jellyfin and your IPTV clients use to reach this app.
 
 ### 3. Add to Jellyfin
@@ -289,6 +299,8 @@ The app is LAN-only, so Cloudflare's edge rate limiting doesn't apply. These in-
 | `NODE_ENV` | No | — | Set to `production` for static file serving. Also switches logs to one JSON object per line; anything else gives readable, colored logs (needs the `pino-pretty` dev dependency) |
 | `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. `debug` adds HLS playlist and segment requests. An unknown value logs a warning and falls back to `info` |
 | `SOURCE_COMMIT` | No | — | Read at startup as the version reported by `/health`. Coolify sets this automatically |
+| `SENTRY_DSN` | No | — | Sentry project DSN. Unset means no error tracking or tracing at all: the SDK isn't loaded, in the server or the browser. The browser gets it from `/api/server-info` |
+| `SENTRY_TRACES_SAMPLE_RATE` | No | `0.1` in production, `1` otherwise | Share of requests and page loads Sentry traces, a number from `0` to `1` (`0` turns tracing off). Anything else stops the server at startup. `/iptv/stream`, HLS and `/health` requests are never traced. Only used with `SENTRY_DSN` |
 
 Every response carries an `X-Request-Id` header (the caller's own, if it sends one made of letters, digits, `.`, `_`, `:` or `-`, up to 128 characters), and that request's log lines carry the same id as `reqId`. Logged strings and `api_key` fields are scrubbed to `***`.
 
@@ -296,7 +308,11 @@ Every response carries an `X-Request-Id` header (the caller's own, if it sends o
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GIT_SHA` | `unknown` | Baked into `/app/version.json` and reported by `/health`. Pass via `--build-arg GIT_SHA=$(git rev-parse --short HEAD)`. Coolify users can skip this — `SOURCE_COMMIT` covers it at runtime |
+| `GIT_SHA` | `unknown` | Baked into `/app/version.json` and reported by `/health` (as a short sha). Pass via `--build-arg GIT_SHA=$(git rev-parse --short HEAD)`. Coolify users can skip this — `SOURCE_COMMIT` covers it at runtime. Also names the Sentry release of the source-map upload when `SOURCE_COMMIT` isn't available during the build |
+| `SENTRY_AUTH_TOKEN` | — | **BuildKit secret, not a build arg:** `--secret id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN`. Uploads the browser source maps to Sentry. Without it the upload is skipped. Never reaches the runtime image |
+| `SENTRY_ORG` | `appahouse` | Sentry organization for the source-map upload |
+| `SENTRY_PROJECT` | `jellyfin-virtual-tv` | Sentry project for the source-map upload |
+| `SOURCE_COMMIT` | — | If passed at build time (Coolify: *Source commit availability* → *Available during build*), names the Sentry release of the upload, like it names the running version |
 
 ## How It Works
 
@@ -468,7 +484,7 @@ db.transaction(() => {
 
 ### Restoring a daily snapshot
 
-The server also writes one snapshot a day into `BACKUP_DIR` (by default `backups/` next to the database, so `/app/data/backups` in the container): `virtual-tv-YYYY-MM-DD.db`, named by the UTC date. It writes one at startup unless today's already exists, then checks again every 24 hours, and keeps the newest `BACKUP_KEEP` (14 by default). Look for `[backup] wrote ...` in the logs. These snapshots stay on the same volume as the database, so they cover a bad edit or delete, not a lost disk.
+The server also writes one snapshot a day into `BACKUP_DIR` (by default `backups/` next to the database, so `/app/data/backups` in the container): `virtual-tv-YYYY-MM-DD.db`, named by the UTC date. It writes one at startup unless today's already exists, then checks again every 24 hours, and keeps the newest `BACKUP_KEEP` (14 by default). Look for a `component: "backup"` log line starting `wrote` (or `today's snapshot exists, kept`); it names the file. These snapshots stay on the same volume as the database, so they cover a bad edit or delete, not a lost disk.
 
 To restore one, use the same steps as above with the snapshot in place of the pre-migration file: stop the container, then
 
