@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildFfmpegArgs } from "../src/server/ffmpeg-args.ts";
+import { buildDirectConcat, buildFfmpegArgs, buildFitFilter } from "../src/server/ffmpeg-args.ts";
 
 // These lists are the ones src/server/routes/iptv.ts built inline before the
 // shared builder existed (v1.1.0). A change here changes what every viewer
@@ -106,4 +106,42 @@ test("calls don't share or mutate the encode arrays", () => {
   a[a.indexOf("-c:a") + 1] = "mp3";
   const b = buildFfmpegArgs({ ...base, channel: plain, output: { kind: "mpegts" } });
   assert.deepEqual(b, [...INPUT, ...VIDEO, ...AUDIO, ...TIMING, ...MPEGTS]);
+});
+
+test("direct: seeks the original file, maps the chosen audio track and fits 1080p", () => {
+  const args = buildFfmpegArgs({
+    ...base,
+    channel: plain,
+    output: { kind: "mpegts" },
+    fitFrame: true,
+    direct: { audioOrdinal: 1, deinterlace: false, seekSeconds: 400 },
+  });
+  assert.deepEqual(args, [
+    "-fflags", "+genpts+discardcorrupt",
+    ...INPUT.slice(2, INPUT.indexOf("-i")),
+    "-ss", "400",
+    "-i", "/tmp/vtv-abc/playlist.txt",
+    "-map", "0:v:0",
+    "-map", "0:a:1",
+    "-vf", buildFitFilter(false),
+    ...VIDEO, ...AUDIO, ...TIMING, ...MPEGTS,
+  ]);
+});
+
+test("direct: no seek at the start of an episode, deinterlaces when asked", () => {
+  const args = buildFfmpegArgs({
+    ...base,
+    channel: plain,
+    output: { kind: "mpegts" },
+    fitFrame: true,
+    direct: { audioOrdinal: 0, deinterlace: true, seekSeconds: 0 },
+  });
+  assert.ok(!args.includes("-ss"));
+  assert.match(args[args.indexOf("-vf") + 1], /^bwdif=/);
+});
+
+test("direct concat file declares the duration, which seeking depends on", () => {
+  const lines = buildDirectConcat("http://jf/Videos/a/stream?Static=true", 1320.5).split("\n");
+  assert.equal(lines[0], "file 'http://jf/Videos/a/stream?Static=true'");
+  assert.ok(lines.includes("duration 1320.5"));
 });

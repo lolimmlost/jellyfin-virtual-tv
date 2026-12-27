@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import type { Channel } from "../../shared/types";
 import { c, font, inputStyle, buttonStyle } from "../theme";
 import * as api from "../api";
-import { parseKeywords, formatParsedFilters, summarizeFilters } from "../format";
+import { parseKeywords, formatParsedFilters, summarizeFilters, STREAM_MODE_LABELS } from "../format";
 import { ErrorNote } from "./FormParts";
 
 // ── Channel List ────────────────────────────────────────────────
@@ -45,7 +45,7 @@ export function ChannelList({ channels, selectedId, onSelect }: {
               textTransform: "uppercase", letterSpacing: "0.05em",
               overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 220,
             }}>
-              {ch.shuffleMode} · {ch.streamMode === "copy" ? "passthrough" : "transcode"} · {summarizeFilters(ch.filters)}
+              {ch.shuffleMode} · {STREAM_MODE_LABELS[ch.streamMode].toLowerCase()} · {summarizeFilters(ch.filters)}
             </div>
           </div>
         );

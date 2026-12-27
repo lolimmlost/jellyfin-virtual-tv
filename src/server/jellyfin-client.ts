@@ -1,6 +1,7 @@
 import type { JellyfinItem, ChannelFilter } from "../shared/types.js";
 import { getEnv } from "./env.js";
 import { logger } from "./logger.js";
+import { languageMatches, pickDirectSource, type DirectSource, type JellyfinMediaStream } from "./direct-source.js";
 
 const log = logger.child({ component: "jellyfin" });
 
@@ -26,51 +27,36 @@ const ITEM_FIELDS = "Path,Genres,Tags,Overview,ImageTags,SeriesId";
 // MediaSources[0].MediaStreams (mixing video/audio/subs), not an audio-only
 // counter. Returns null when no matching audio track exists, so the caller
 // can fall through to Jellyfin's default selection.
-const audioIndexCache = new Map<string, number | null>();
-const LANG_ALIASES: Record<string, string[]> = {
-  eng: ["eng", "en", "english"],
-  jpn: ["jpn", "ja", "japanese"],
-  spa: ["spa", "es", "spanish"],
-  fre: ["fre", "fra", "fr", "french"],
-  ger: ["ger", "deu", "de", "german"],
-};
-function languageMatches(streamLang: string | undefined, want: string): boolean {
-  if (!streamLang) return false;
-  const s = streamLang.toLowerCase();
-  const w = want.toLowerCase();
-  const aliases = LANG_ALIASES[w] || [w];
-  return aliases.includes(s);
+export async function getAudioStreamIndex(itemId: string, language: string): Promise<number | null> {
+  const streams = await getMediaStreams(itemId);
+  return streams.find((s) => s.Type === "Audio" && languageMatches(s.Language, language))?.Index ?? null;
 }
 
-export async function getAudioStreamIndex(itemId: string, language: string): Promise<number | null> {
-  if (!JELLYFIN_URL || !JELLYFIN_API_KEY) return null;
-  const cacheKey = `${itemId}:${language.toLowerCase()}`;
-  if (audioIndexCache.has(cacheKey)) return audioIndexCache.get(cacheKey)!;
+/** Null when the item must go through a Jellyfin transcode. */
+export async function getDirectSource(itemId: string, language: string): Promise<DirectSource | null> {
+  return pickDirectSource(await getMediaStreams(itemId), language);
+}
+
+const mediaStreamsCache = new Map<string, JellyfinMediaStream[]>();
+
+async function getMediaStreams(itemId: string): Promise<JellyfinMediaStream[]> {
+  if (!JELLYFIN_URL || !JELLYFIN_API_KEY) return [];
+  const cached = mediaStreamsCache.get(itemId);
+  if (cached) return cached;
 
   try {
-    const url = `${JELLYFIN_URL}/Items?Ids=${encodeURIComponent(itemId)}&fields=MediaSources`;
-    const response = await fetch(url, {
+    const response = await fetch(`${JELLYFIN_URL}/Items?Ids=${encodeURIComponent(itemId)}&fields=MediaSources`, {
       headers: authHeaders,
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
-    if (!response.ok) {
-      audioIndexCache.set(cacheKey, null);
-      return null;
-    }
+    if (!response.ok) return [];
     const data = await response.json();
-    const streams = data?.Items?.[0]?.MediaSources?.[0]?.MediaStreams as
-      | Array<{ Type: string; Index: number; Language?: string }>
-      | undefined;
-    if (!streams?.length) {
-      audioIndexCache.set(cacheKey, null);
-      return null;
-    }
-    const match = streams.find(s => s.Type === "Audio" && languageMatches(s.Language, language));
-    const idx = match ? match.Index : null;
-    audioIndexCache.set(cacheKey, idx);
-    return idx;
+    const all = (data?.Items?.[0]?.MediaSources?.[0]?.MediaStreams ?? []) as JellyfinMediaStream[];
+    const streams = all.filter((s) => s.Type === "Video" || s.Type === "Audio");
+    if (streams.length > 0) mediaStreamsCache.set(itemId, streams);
+    return streams;
   } catch {
-    return null;
+    return [];
   }
 }
 

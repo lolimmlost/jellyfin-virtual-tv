@@ -5,12 +5,13 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { randomUUID } from "crypto";
 import { getAllChannels, getSchedule, generateSchedule, getCurrentSlot, getFirstSlot } from "../schedule.js";
-import { getAudioStreamIndex } from "../jellyfin-client.js";
+import { getAudioStreamIndex, getDirectSource } from "../jellyfin-client.js";
+import type { DirectSource } from "../direct-source.js";
 import { trackStreamStart, trackStreamEnd, trackError } from "../runtime-stats.js";
 import type { Channel, ScheduleSlot } from "../../shared/types.js";
 import { withChannelDefaults } from "../../shared/channel-defaults.js";
 import { redactSecrets } from "../ffmpeg-filters.js";
-import { buildFfmpegArgs } from "../ffmpeg-args.js";
+import { buildDirectConcat, buildFfmpegArgs } from "../ffmpeg-args.js";
 import { getEnv } from "../env.js";
 import { logger, requestLog } from "../logger.js";
 import { onShutdown, isShuttingDown } from "../shutdown.js";
@@ -240,7 +241,7 @@ interface BatchPlan {
 
 const toMs = (iso: string) => new Date(iso).getTime();
 
-async function planBatch(channel: Channel, cursorMs: number): Promise<BatchPlan | null> {
+async function planBatch(channel: Channel, cursorMs: number, batchSize = BATCH_SIZE): Promise<BatchPlan | null> {
   const schedule = await getSchedule(channel);
   const startMs = Math.max(cursorMs, Date.now());
   let idx = schedule.findIndex((s) => toMs(s.startTime) <= startMs && toMs(s.endTime) > startMs);
@@ -254,7 +255,7 @@ async function planBatch(channel: Channel, cursorMs: number): Promise<BatchPlan 
     offsetMs = 0;
   }
 
-  const slots = schedule.slice(idx, idx + BATCH_SIZE);
+  const slots = schedule.slice(idx, idx + batchSize);
   const offsetSeconds = Math.floor(offsetMs / 1000);
   return {
     slots,
@@ -762,22 +763,37 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
     // emitted — the pipe runs up to STREAM_MAX_LEAD_MS ahead of the wall
     // clock, so re-reading the clock per batch would jump PTS backwards.
     let ptsOffset = getPtsOffsetSeconds(channel.id);
+    const directMode = channel.streamMode === "direct";
+    // Items whose original file ffmpeg couldn't open; Jellyfin transcodes them.
+    const directFailed = new Set<string>();
 
     while (!closed && !res.writableEnded && !isShuttingDown()) {
-      const plan = await planBatch(channel, cursorMs);
+      // Originals differ in codec and layout, which the concat demuxer can't
+      // join, so direct mode runs one ffmpeg per episode.
+      const plan = await planBatch(channel, cursorMs, directMode ? 1 : BATCH_SIZE);
       if (!plan) {
         await sleep(5000);
         continue;
       }
+      const itemId = plan.slots[0].itemId;
+      const direct: DirectSource | null = directMode && !directFailed.has(itemId)
+        ? await getDirectSource(itemId, channel.audioLanguage)
+        : null;
 
       const tempDir = mkdtempSync(join(tmpdir(), "vtv-"));
       const concatFile = join(tempDir, "playlist.txt");
-      await writeConcatFile(channel, plan, concatFile, {
-        jellyfinUrl,
-        apiKey,
-        staticStream: channel.streamMode === "copy",
-        logTag: "stream",
-      });
+      if (direct) {
+        const params = new URLSearchParams({ Static: "true", api_key: apiKey });
+        const url = `${jellyfinUrl}/Videos/${itemId}/stream?${params.toString()}`;
+        writeFileSync(concatFile, buildDirectConcat(url, plan.slots[0].durationTicks / 10_000_000));
+      } else {
+        await writeConcatFile(channel, plan, concatFile, {
+          jellyfinUrl,
+          apiKey,
+          staticStream: channel.streamMode === "copy",
+          logTag: "stream",
+        });
+      }
       // Shutdown may have started while the batch was being planned. Don't
       // start an ffmpeg the shutdown hook has already passed over.
       if (closed || isShuttingDown()) {
@@ -796,6 +812,7 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
           channel: channel.name,
           slots: plan.slots.length,
           titles,
+          source: direct ? "original" : "jellyfin",
           offsetSec: plan.offsetSeconds,
           capSec: batchDurationSec,
           leadSec,
@@ -814,6 +831,8 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
           capSeconds: batchDurationSec,
           ptsOffset,
           output: { kind: "mpegts" },
+          fitFrame: directMode,
+          direct: direct ? { ...direct, seekSeconds: plan.offsetSeconds } : undefined,
         });
 
         const ffmpeg = spawn("ffmpeg", ffmpegArgs, {
@@ -908,15 +927,20 @@ iptvRouter.get("/stream/:channelId", async (req, res) => {
         });
       });
 
-      // Resume from where the output actually stopped, not from wall-clock
-      // "now" — otherwise an early exit replays the episode we just showed.
-      cursorMs = advanceCursor(channel, plan, progress.seconds, failState, "stream");
       // Continue PTS just past this batch's last frame. ffmpeg's stats can lag
       // the final packet by up to ~0.5s on an abnormal exit, so leave a small
       // forward gap — a gap is harmless, an overlap stalls players.
       if (progress.seconds > 0) {
         ptsOffset = (ptsOffset + progress.seconds + PTS_BATCH_GAP_SEC) % PTS_WRAP_SEC;
       }
+      if (direct && progress.seconds < MIN_PRODUCED_SEC && !closed && !isShuttingDown()) {
+        log.warn({ channel: channel.name, title: plan.slots[0].title }, "original file did not start, using a Jellyfin transcode");
+        directFailed.add(itemId);
+        continue;
+      }
+      // Resume from where the output actually stopped, not from wall-clock
+      // "now" — otherwise an early exit replays the episode we just showed.
+      cursorMs = advanceCursor(channel, plan, progress.seconds, failState, "stream");
       if (exitCode !== 0 && !closed && !isShuttingDown()) await sleep(2000);
     }
 
