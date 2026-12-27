@@ -18,7 +18,7 @@ Virtual live TV channels from your Jellyfin media library. Turn your media colle
 - **Audio Language** — Per-channel preferred audio track. The server inspects each item's `MediaSources` and picks the matching track explicitly (English, Japanese, Spanish, French, German, or any ISO 639-2 code), instead of relying on Jellyfin's default selection
 - **Loudness & Gain** — Per-channel EBU R128 loudness normalization (evens out volume between episodes and movies) and a manual gain from -20 to +20 dB
 - **Uniform Re-encode** — Every concat boundary is re-encoded to fixed H.264 + AAC LC stereo so episode transitions can't desync audio or stall the decoder, even when source files have heterogeneous codecs
-- **Stream Modes** — Transcode (H.264+AAC, handles mixed codecs) or Passthrough (original codecs, lower CPU)
+- **Stream Modes** — Transcode (H.264+AAC, handles mixed codecs), Direct (same output, starts faster) or Passthrough (original codecs, lower CPU)
 - **Channel Management UI** — React-based web interface with now-playing status, live 48h schedule preview, and real-time editing
 - **Docker Ready** — Multi-stage Docker build, deploys easily with Coolify or any Docker host
 
@@ -165,7 +165,7 @@ The right-hand pane shows a live 48-hour schedule preview that rebuilds (with a 
 
 **Playback Settings:**
 - **Shuffle Mode** — Random (different order daily) or Sequential (plays in series order)
-- **Stream Mode** — Transcode (normalizes to H.264+AAC for mixed-codec libraries) or Passthrough (original codecs)
+- **Stream Mode** — Transcode (normalizes to H.264+AAC for mixed-codec libraries), Direct (reads the original files and encodes once to 1080p H.264+AAC, so channels start much faster; 4K, HDR and unreadable files still go through a Jellyfin transcode; HLS always uses Transcode) or Passthrough (original codecs)
 - **Audio Language** — Preferred audio track language per channel (e.g., Japanese for anime channels)
 - **Loudness Normalization / Audio Gain** — Normalize each channel to -16 LUFS and/or apply a fixed gain. Changes apply on the next tune-in — see *Audio settings change doesn't take effect* below
 

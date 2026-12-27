@@ -1,4 +1,4 @@
-import type { ChannelFilter } from "../shared/types";
+import type { Channel, ChannelFilter } from "../shared/types";
 
 export function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -138,3 +138,15 @@ export function summarizeFilters(filters: ChannelFilter): string {
 export function formatGain(db: number): string {
   return db === 0 ? "0 dB" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
 }
+
+export const STREAM_MODE_LABELS: Record<Channel["streamMode"], string> = {
+  transcode: "Transcode",
+  direct: "Direct",
+  copy: "Passthrough",
+};
+
+export const STREAM_MODE_HELP: Record<Channel["streamMode"], string> = {
+  transcode: "Normalizes all media to H.264+AAC — smooth transitions between episodes with different formats",
+  direct: "Reads the original files and encodes them once — starts much faster; 4K and HDR still go through Jellyfin",
+  copy: "Passes through original codecs — lower CPU but may glitch if episodes have different codecs/resolutions",
+};

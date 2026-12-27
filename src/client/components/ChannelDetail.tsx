@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Channel, ChannelFilter } from "../../shared/types";
 import { c, buttonStyle } from "../theme";
-import { formatGain } from "../format";
+import { formatGain, STREAM_MODE_LABELS } from "../format";
 import { NowPlaying } from "./NowPlaying";
 import { ScheduleGuide } from "./ScheduleGuide";
 import { Section, DetailRow, ErrorNote } from "./FormParts";
@@ -22,7 +22,7 @@ export function ChannelDetail({ channel, onEdit, onDelete, error }: {
         <div>
           <h2 style={{ margin: 0, fontSize: 28, fontWeight: 800 }}>{channel.name}</h2>
           <span style={{ color: c.textDim, fontSize: 14, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-            Channel {channel.number} · {channel.shuffleMode} · {channel.streamMode === "copy" ? "passthrough" : "transcode"}
+            Channel {channel.number} · {channel.shuffleMode} · {STREAM_MODE_LABELS[channel.streamMode].toLowerCase()}
           </span>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -59,7 +59,7 @@ export function ChannelDetail({ channel, onEdit, onDelete, error }: {
           <Section title="Settings">
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <DetailRow label="Shuffle" value={channel.shuffleMode} />
-              <DetailRow label="Stream" value={channel.streamMode === "copy" ? "Passthrough" : "Transcode"} />
+              <DetailRow label="Stream" value={STREAM_MODE_LABELS[channel.streamMode]} />
               <DetailRow label="Audio" value={channel.audioLanguage || "eng"} />
               <DetailRow label="Loudness" value={channel.audioNormalize ? "Normalized" : "Off"} />
               <DetailRow label="Gain" value={formatGain(channel.audioGainDb ?? 0)} />

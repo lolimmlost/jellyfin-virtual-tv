@@ -2,7 +2,7 @@ import { useState } from "react";
 import { AUDIO_GAIN_DB_MIN, AUDIO_GAIN_DB_MAX, type Channel } from "../../shared/types";
 import { withChannelDefaults } from "../../shared/channel-defaults";
 import { c, inputStyle, buttonStyle } from "../theme";
-import { formatGain } from "../format";
+import { formatGain, STREAM_MODE_HELP, STREAM_MODE_LABELS } from "../format";
 import { ScheduleGuide } from "./ScheduleGuide";
 import { Section, Field, ErrorNote } from "./FormParts";
 import { FilterEditor } from "./FilterEditor";
@@ -66,21 +66,19 @@ export function ChannelEditor({ channel, onSave, onCancel, error }: {
           </Field>
           <Field label="Stream Mode">
             <div style={{ display: "flex", gap: 8 }}>
-              {([["transcode", "Transcode"], ["copy", "Passthrough"]] as const).map(([mode, label]) => (
+              {(["transcode", "direct", "copy"] as const).map((mode) => (
                 <button key={mode} type="button" onClick={() => update({ streamMode: mode })} style={{
                   ...buttonStyle,
                   background: streamMode === mode ? c.accent : c.surface,
                   color: streamMode === mode ? c.black : c.text,
                   padding: "8px 16px",
                 }}>
-                  {label}
+                  {STREAM_MODE_LABELS[mode]}
                 </button>
               ))}
             </div>
             <span style={{ fontSize: 11, color: c.textDim, marginTop: 6, display: "block", fontWeight: 700 }}>
-              {streamMode === "transcode"
-                ? "Normalizes all media to H.264+AAC — smooth transitions between episodes with different formats"
-                : "Passes through original codecs — lower CPU but may glitch if episodes have different codecs/resolutions"}
+              {STREAM_MODE_HELP[streamMode]}
             </span>
           </Field>
           <Field label="Audio Language">
