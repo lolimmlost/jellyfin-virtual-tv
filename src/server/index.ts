@@ -15,7 +15,7 @@ import { scheduleBackups } from "./backup.js";
 import { jellyfinRouter } from "./routes/jellyfin.js";
 import { iptvRouter } from "./routes/iptv.js";
 import { channelRouter } from "./routes/channels.js";
-import { getAllChannels, getSchedule, getScheduleCacheStats } from "./schedule.js";
+import { getAllChannels, getSchedule, getScheduleCacheStats, keepSchedulesWarm } from "./schedule.js";
 import { getStreamStats } from "./runtime-stats.js";
 import { logger, requestLogger } from "./logger.js";
 import { errorMiddleware, notFound } from "./errors.js";
@@ -179,6 +179,7 @@ const server = app.listen(PORT, "0.0.0.0", (err) => {
   // instead of letting them crash the process. Rethrow so it still exits.
   if (err) throw err;
   logger.info({ port: PORT }, "Virtual TV server running");
+  keepSchedulesWarm();
 });
 
 // Graceful shutdown. Docker sends SIGTERM on every redeploy and SIGKILL 10s
