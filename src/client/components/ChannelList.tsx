@@ -71,7 +71,7 @@ export function QuickCreate({ onCreated, existingCount }: {
   const [preview, setPreview] = useState<{ count: number; parsed: ReturnType<typeof parseKeywords> } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout>>();
+  const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   // Fetch genres + tags once
   useEffect(() => {

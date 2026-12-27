@@ -14,7 +14,7 @@ each channel as MPEG-TS (or HLS) built on the fly with ffmpeg.
 
 - **Server:** Express 5 on Node 22, TypeScript (strict), run with `tsx` in dev.
 - **Database:** SQLite through `better-sqlite3` (one `channels` table).
-- **Client:** React 18 + Vite.
+- **Client:** React 19 + Vite 8.
 - **Streaming:** ffmpeg (concat demuxer, libx264 + AAC LC re-encode).
 - **Container:** Docker multi-stage build on `node:22-slim`.
 

@@ -62,7 +62,7 @@ We evaluated three paths:
 - **HDHomeRun Emulation** — optional, trivial (6 files in ErsatzTV), enables auto-discovery
 
 ## Tech Stack
-- **Frontend:** React 18 + TypeScript
+- **Frontend:** React 19 + TypeScript
 - **Backend:** Express + TypeScript (Node 22)
 - **Database:** SQLite via better-sqlite3 (channels table)
 - **Build:** Vite (client) + tsc (server)
