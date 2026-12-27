@@ -3,27 +3,20 @@ import { generateSlots, findCurrentSlot } from "../shared/schedule-core.js";
 import { fetchItemsForFilter } from "./jellyfin-client.js";
 import db, { rowToChannel, type ChannelRow } from "./db.js";
 import { getEnv } from "./env.js";
+import { logger } from "./logger.js";
+import { createScheduleCache } from "./schedule-cache.js";
+import { isShuttingDown } from "./shutdown.js";
 
-// In-memory schedule cache: channelId -> { slots, generatedAt }
-const scheduleCache = new Map<string, { slots: ScheduleSlot[]; generatedAt: number }>();
-
-const CACHE_TTL_MS = 60 * 60 * 1000; // Regenerate every hour
+const log = logger.child({ component: "schedule" });
 
 // IANA zone — controls where day boundaries fall (e.g. for future prime-time
 // blocks or daily reshuffles). Override via SCHEDULE_TZ env var.
 const { SCHEDULE_TZ } = getEnv();
 
-export async function getSchedule(channel: Channel): Promise<ScheduleSlot[]> {
-  const cached = scheduleCache.get(channel.id);
-  const now = Date.now();
+const cache = createScheduleCache(generateSchedule);
 
-  if (cached && (now - cached.generatedAt) < CACHE_TTL_MS) {
-    return cached.slots;
-  }
-
-  const slots = await generateSchedule(channel);
-  scheduleCache.set(channel.id, { slots, generatedAt: now });
-  return slots;
+export function getSchedule(channel: Channel): Promise<ScheduleSlot[]> {
+  return cache.get(channel);
 }
 
 // The engine itself lives in shared/schedule-core.ts so it stays pure (and
@@ -34,21 +27,39 @@ export async function generateSchedule(channel: Channel): Promise<ScheduleSlot[]
 }
 
 export function invalidateSchedule(channelId: string) {
-  scheduleCache.delete(channelId);
+  cache.invalidate(channelId);
 }
 
 export function invalidateAllSchedules() {
-  scheduleCache.clear();
+  cache.clear();
 }
 
 export function getScheduleCacheStats() {
-  const now = Date.now();
-  let oldestAgeMs = 0;
-  for (const entry of scheduleCache.values()) {
-    const age = now - entry.generatedAt;
-    if (age > oldestAgeMs) oldestAgeMs = age;
+  return cache.stats();
+}
+
+// Shorter than SCHEDULE_TTL_MS, so viewers never wait for a schedule to build.
+const WARM_INTERVAL_MS = 45 * 60 * 1000;
+
+// One channel at a time, to go easy on Jellyfin.
+async function warmSchedules(): Promise<void> {
+  const started = Date.now();
+  const channels = getAllChannels();
+  const empty: string[] = [];
+  for (const channel of channels) {
+    if (isShuttingDown()) return;
+    const slots = await cache.refresh(channel);
+    if (slots.length === 0) empty.push(channel.name);
   }
-  return { cached: scheduleCache.size, oldestAgeMs };
+  log.info({ channels: channels.length, empty, ms: Date.now() - started }, "schedules warmed");
+}
+
+export function keepSchedulesWarm(): void {
+  const run = () => {
+    warmSchedules().catch((err) => log.warn({ err }, "schedule warm-up failed"));
+  };
+  run();
+  setInterval(run, WARM_INTERVAL_MS).unref();
 }
 
 export function getAllChannels(): Channel[] {

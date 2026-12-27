@@ -15,6 +15,7 @@
 - Sentry performance tracing on the server and in the web UI: 10% of requests in production and all of them elsewhere, or `SENTRY_TRACES_SAMPLE_RATE` (0 to 1; the browser gets the same rate from `/api/server-info`). `/iptv/stream`, HLS and `/health` requests are never traced, and the API key is scrubbed from span names and attributes (#68).
 - The Docker build uploads the browser source maps to Sentry when it gets a `SENTRY_AUTH_TOKEN` BuildKit secret (never a build arg, never in the runtime image), so browser errors show original `src/client/...` frames; without the token the build skips the upload. The image no longer contains `.map` files. The release name is the short commit sha the app reports, now shared by `/health`, `/api/server-info` and Sentry (`src/shared/release.ts`), so a full `GIT_SHA` is reported as its short form (#69).
 - Upgraded the web UI to React 19 and Vite 8, and cleared the moderate `semver` advisory from `npm audit --omit=dev`; no behaviour or visual change intended.
+- Channel schedules are built at startup and refreshed every 45 minutes, so the first tune-in, playlist or guide request no longer waits for Jellyfin lookups. A failed lookup no longer blanks a channel for an hour: the last good schedule is kept, or the lookup is retried after 30 seconds.
 - `App.tsx` is split into `ChannelList`, `ChannelDetail`, `ChannelEditor`, `FilterEditor` and `FormParts` under `src/client/components/`, with the pure helpers moved to `src/client/format.ts`; no behaviour or visual change (#28).
 
 ### Added
