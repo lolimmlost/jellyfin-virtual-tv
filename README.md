@@ -53,7 +53,7 @@ Channels appear natively in Jellyfin's Live TV with full EPG data, thumbnails, a
 | Layer | Technology |
 |-------|-----------|
 | Server | Express.js (Node 22) |
-| Frontend | React 18 + Vite |
+| Frontend | React 19 + Vite |
 | Database | SQLite (better-sqlite3) |
 | Language | TypeScript (strict) |
 | Streaming | FFmpeg (concat demuxer + libx264 + AAC LC) |
