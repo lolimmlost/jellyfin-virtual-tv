@@ -48,8 +48,12 @@ async function warmSchedules(): Promise<void> {
   const empty: string[] = [];
   for (const channel of channels) {
     if (isShuttingDown()) return;
-    const slots = await cache.refresh(channel);
-    if (slots.length === 0) empty.push(channel.name);
+    try {
+      const slots = await cache.refresh(channel);
+      if (slots.length === 0) empty.push(channel.name);
+    } catch (err) {
+      log.warn({ channel: channel.name, err }, "schedule build failed");
+    }
   }
   log.info({ channels: channels.length, empty, ms: Date.now() - started }, "schedules warmed");
 }
