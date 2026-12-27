@@ -23,6 +23,7 @@ test("update accepts a partial body and checks only what is present", () => {
 test("shuffle and stream modes", () => {
   assert.equal(validateChannelInput({ ...valid, shuffleMode: "sequential", streamMode: "copy" }, "create"), null);
   assert.match(validateChannelInput({ ...valid, shuffleMode: "chaos" }, "create")!, /shuffleMode/);
+  assert.equal(validateChannelInput({ ...valid, streamMode: "direct" }, "create"), null);
   assert.match(validateChannelInput({ ...valid, streamMode: "raw" }, "create")!, /streamMode/);
 });
 

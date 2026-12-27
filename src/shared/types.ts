@@ -4,7 +4,7 @@ export interface Channel {
   number: number;
   filters: ChannelFilter;
   shuffleMode: "random" | "sequential";
-  streamMode: "transcode" | "copy";
+  streamMode: "transcode" | "copy" | "direct";
   audioLanguage: string;
   audioGainDb: number;      // fixed gain applied after normalization, dB
   audioNormalize: boolean;  // EBU R128 loudness normalization (ffmpeg loudnorm)

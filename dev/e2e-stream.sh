@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end check of /iptv/stream against dev/mock-jellyfin.mjs.
-# Usage: dev/e2e-stream.sh [seconds=75]
+# Usage: [STREAM_MODE=transcode|direct] dev/e2e-stream.sh [seconds=75]
 # Expect: batches advance Office -> Parks -> Office with no replays, and
 # roughly (seconds + 90) seconds of video delivered (90s tune-in burst), and
 # video PTS that never steps backwards across batch boundaries, and no ffmpeg
@@ -36,7 +36,7 @@ cleanup() {
 trap cleanup EXIT
 for _ in $(seq 1 40); do curl -sf http://127.0.0.1:3111/health >/dev/null && break; sleep 0.5; done
 CH=$(curl -s -XPOST -H 'content-type: application/json' http://127.0.0.1:3111/api/channels \
-  -d '{"name":"Comedy","number":5,"filters":{"titleMatch":"the office, parks and recreation"},"shuffleMode":"sequential"}' \
+  -d '{"name":"Comedy","number":5,"filters":{"titleMatch":"the office, parks and recreation"},"shuffleMode":"sequential","streamMode":"'"${STREAM_MODE:-transcode}"'"}' \
   | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).channel.id))')
 timeout "$SECS" curl -s -o "$W/out.ts" "http://127.0.0.1:3111/iptv/stream/$CH.ts"
 # Second client behaves like a player with a full buffer: reads briefly, stops
